@@ -59,8 +59,13 @@ function House.OnlinePeers()
 end
 
 local function Hello(target, isReply)
-    Comm.Send("HELLO", { v = ns.version, p = House.PROTOCOL, n = (not target) and ns.nonce or nil,
-        r = isReply and 1 or nil, d = ns.db.dnd and 1 or nil, wn = ns.WHATS_NEW, wb = ns.WHATS_NEW_BIG and 1 or nil }, target)
+    local f = { v = ns.version, p = House.PROTOCOL, n = (not target) and ns.nonce or nil,
+        r = isReply and 1 or nil, d = ns.db.dnd and 1 or nil, wn = ns.WHATS_NEW, wb = ns.WHATS_NEW_BIG and 1 or nil }
+    -- our game ID, so a rename is recognised (see Board.lua) - never at the price of the hello
+    -- itself: left out if it would make the message too long to send
+    f.g = ns.Board and ns.Board.MyID and ns.Board.MyID() or nil
+    if f.g and #Comm.Encode("HELLO", f) > 250 then f.g = nil end
+    Comm.Send("HELLO", f, target)
 end
 
 --- Do not disturb was switched: tell the guild (a reply-style hello, so nobody answers).
@@ -78,6 +83,14 @@ function House.SayHello()
     Hello(nil, false)
     if ns.Board then
         ns.Board.CatchUp() -- (a season reset another of our characters heard first)
+        -- (a rename another of our characters heard first: this one's ledger follows it too)
+        local moved = ns.Board.CatchUpRenames and ns.Board.CatchUpRenames() or 0
+        if moved > 0 then ns.Log("Moved %d ledger entr%s to renamed guildies' new names.", moved, moved == 1 and "y" or "ies") end
+        if ns.Board.CheckMyName then
+            -- (the name we had last session, before sending our row below records today's)
+            if ns.Board.prevName == nil then ns.Board.prevName = ns.charDB.myName or false end
+            C_Timer.After(ns.Board.NAME_CHECK_AFTER, function() ns.Board.CheckMyName() end)
+        end
         ns.Board.Send(nil)
         -- once the answers are in (a season reset among them): compare boards with the guild
         C_Timer.After(ns.Board.DIGEST_DELAY, ns.Board.SendDigest)
@@ -174,6 +187,7 @@ Comm.On("HELLO", function(f, sender)
     if f.wn and f.wn ~= "" then p.whatsNew = f.wn:sub(1, 160) end
     p.whatsNewBig = f.wb == "1"
     p.dnd = f.d == "1"
+    if f.g and ns.Board and ns.Board.HeardID then ns.Board.HeardID(sender, f.g) end
     CheckVersion(f.v, sender, f.wn)
     -- a version mismatch with a guildie: a red error in chat (whoever is behind is named)
     local status = House.Status(sender)
@@ -190,6 +204,7 @@ Comm.On("HELLO", function(f, sender)
     if ns.Board then
         ns.Board.SendSeason(sender) -- first, so their board resets before our stats arrive
         ns.Board.Send(sender)
+        if ns.Board.TellRenames then ns.Board.TellRenames(sender) end -- (our old names, if we were renamed)
     end
     if ns.Wealth then ns.Wealth.Send(sender) end
     if ns.Lottery then ns.Lottery.OnHello(sender) end

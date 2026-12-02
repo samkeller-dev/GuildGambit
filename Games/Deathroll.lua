@@ -558,6 +558,7 @@ GDR.JUDGE_BACKUP = 10  -- if the judge's addon is gone, the next player kicks th
 GDR.START_RESEND = 3   -- the host repeats "started" a couple of times in case one is lost
 GDR.SYNC_WAIT = 4       -- seconds before trusting someone else's view of the game over ours
 GDR.STALE = 300         -- nothing happening for this long: our addon has lost the game, drop it
+GDR.REMIND_MIN = 20     -- a turn at least this long gets a reminder to the roller's addon halfway through
 
 local GroupTurn
 
@@ -882,6 +883,17 @@ function GroupTurn(game, left)
     for _, p in ipairs(game.alive) do
         if not ns.SameName(p, roller) then judges[#judges + 1] = p end
     end
+    -- Halfway through, the first other player's addon reminds the roller's addon where the game
+    -- stands. An addon that lost track (a lost message, or it saw the step differently and turned
+    -- the others' view down) either catches up, or sends its own view to everyone - so the
+    -- addons agree again instead of the roller sitting there with nothing to roll (seen 01.12.).
+    if judges[1] and ns.IsMe(judges[1]) and left >= GDR.REMIND_MIN then
+        C_Timer.After(left / 2, function()
+            if Games.Get(game.id) ~= game or game.n ~= step or game.state ~= "play" then return end
+            Comm.Send("GDR_TURN", { id = game.id, k = game.n, i = game.turnIdx, m = game.max,
+                a = Names(game.alive), r = 1 }, roller)
+        end)
+    end
     for j, judge in ipairs(judges) do
         if ns.IsMe(judge) then
             C_Timer.After(left + GDR.KICK_GRACE + (j - 1) * GDR.JUDGE_BACKUP, function()
@@ -1056,13 +1068,37 @@ end)
 
 -- someone's view of the game after a turn change: if ours is behind (or disagrees at the same
 -- step), we missed something - take theirs
-local function TakeTurnState(f, sender)
-    local game = MyRoom(f.id)
-    if not game or game.state ~= "play" or not IndexOf(game.players, sender) then return end
+-- A reminder (see GroupTurn) for a game our addon no longer has: say so in chat, as a plain
+-- /roll still counts for the others (their addons are waiting for exactly that roll).
+local lostHint = {} -- id|step -> true (said once)
+local function RemindLost(f, sender)
     local k, i, m = tonumber(f.k), tonumber(f.i), tonumber(f.m)
     local alive = ParseNames(f.a)
-    if not k or not i or not m or k < game.n or #alive < 2 or i < 1 or i > #alive or m < 2 or m > game.start then return end
+    if not f.id or not k or not i or not m or m < 2 or m > DR.MAX_START or not alive[i] or not ns.IsMe(alive[i]) then return end
+    if ns.Ledger.HasGameId(f.id) or Games.IsVoided(f.id) then return end -- (finished or undone on ours)
+    local key = f.id .. "|" .. k
+    if lostHint[key] then return end
+    lostHint[key] = true
+    ns.Print("|cffffff00%s's group deathroll is waiting for you to /roll %d.|r Your addon lost track of that game - type |cffffff00/roll %d|r and it still counts for everyone else.",
+        ns.Short(sender), m, m)
+end
+
+local function TakeTurnState(f, sender, reminder)
+    local game = MyRoom(f.id)
+    if not game then
+        if reminder then RemindLost(f, sender) end
+        return
+    end
+    if game.state ~= "play" or not IndexOf(game.players, sender) then return end
+    local k, i, m = tonumber(f.k), tonumber(f.i), tonumber(f.m)
+    local alive = ParseNames(f.a)
+    if not k or not i or not m or #alive < 2 or i < 1 or i > #alive or m < 2 or m > game.start then return end
     for _, n in ipairs(alive) do if not IndexOf(game.players, n) then return end end
+    if k < game.n then
+        -- ours is further along: a reminder means their addon is behind - send everyone ours
+        if reminder then SyncState(game) end
+        return
+    end
     local same = k == game.n and game.max == m and #alive == #(game.alive or {})
         and ns.SameName(game.alive[game.turnIdx] or "", alive[i])
     if same then return end
@@ -1081,7 +1117,12 @@ local function TakeTurnState(f, sender)
         else
             better = (ns.Full(alive[i]) or ""):lower() < (ns.Full(game.alive[game.turnIdx] or "") or ""):lower()
         end
-        if not better then return end
+        if not better then
+            -- ours wins by the same rule on every addon: a reminder means theirs differs - send
+            -- everyone ours, so they all take it
+            if reminder then SyncState(game) end
+            return
+        end
     end
     Rolls.UnwatchPrefix(game.id .. ":")
     -- keep our own spelling of our name in the list
@@ -1102,6 +1143,8 @@ local function TakeTurnState(f, sender)
 end
 
 Comm.On("GDR_TURN", function(f, sender)
+    -- a reminder isn't about a roll that just happened: nothing to wait for
+    if f.r then return TakeTurnState(f, sender, true) end
     -- (give the roll itself a moment to arrive the normal way first)
     C_Timer.After(GDR.SYNC_WAIT, function() TakeTurnState(f, sender) end)
 end)

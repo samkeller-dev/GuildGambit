@@ -5,6 +5,12 @@ Newest first. Versioning rules: see VERSIONING.md. Add new changes under "Unrele
 
 ## Unreleased
 
+## 2.7.2 - 2026-12-01
+
+- **Renamed characters show once, and their debts follow them.** The leaderboard, wealth chart and ledgers file everything by name, so a renamed character showed up twice (the old name's row kept being passed on) and debts stayed with a name nobody has. A renamed character's addon now tells the guild its old name at every login for 30 days, and every addon also sends its character's game ID, which a rename doesn't change. Other addons then drop the old row, ignore it if an older addon passes it on again, and move their ledger entries to the new name (with a line in chat). A rename is only believed while the old name is gone from the guild roster and the new one is in it, and where the old name's game ID is known, it has to match.
+  - A character renamed before this version is recognised too, as long as it hasn't played since the rename: its addon finds its old row on the leaderboard (exactly its own numbers).
+- **Group deathroll: nobody is left with nothing to roll.** If a player's addon lost track of the game (a lost message, or it saw a step differently and turned the others' view down), everyone waited for them while their addon showed no turn. Halfway through each turn, another player's addon now reminds the roller's addon where the game stands: it catches up, or if its own view is further along, it sends that to everyone so all the addons agree again. An addon that has dropped the game altogether says "the group deathroll is waiting for you to /roll 16" - a plain /roll still counts for the others.
+
 ## 2.7.1 - 2026-11-22
 
 - **Wealth chart: everyone sees the same numbers.** Like the leaderboard before 2.7.0, a player's row only reached whoever was online with them. Addons now pass wealth rows on to each other at login, and the newest always wins.

@@ -203,6 +203,8 @@ local function Store(name, s, at)
     if ns.IsMe(name) then
         name = ns.Me()
         Board.CleanSelf()
+    elseif Board.Gone(name) then
+        return -- a renamed character's old name (an older addon still passing its row on)
     end
     t[name] = Row(s, at)
 end
@@ -228,6 +230,7 @@ function Board.Send(target)
     local s = Board.MyStats()
     local at = MyAt(s)
     Store(ns.Me(), s, at)
+    ns.charDB.myName = ns.Me() -- (the name others know us by: a rename is told under it)
     local f = Fields(s)
     f.v = at
     local season = Board.Season()
@@ -255,7 +258,7 @@ function Board.Ranked()
     local list = {}
     for name, s in pairs(Board.Table()) do
         -- anyone who has played a game, or put gold in the lottery
-        if (s.games and s.games > 0) or (tonumber(s.wagered) or 0) > 0 then
+        if ((s.games and s.games > 0) or (tonumber(s.wagered) or 0) > 0) and not Board.Gone(name) then
             list[#list + 1] = { name = name, net = s.net, games = s.games, wins = s.wins, losses = s.losses,
                 best = s.best, wagered = s.wagered or 0, streak = s.streak or 0, drop = s.drop or 0,
                 race = s.race, sex = s.sex }
@@ -273,7 +276,7 @@ function Board.HighScores()
     Board.CleanSelf()
     local list = {}
     for name, s in pairs(Board.Table()) do
-        if (s.arcade or 0) > 0 then list[#list + 1] = { name = name, score = s.arcade, char = s.char or "gnome" } end
+        if (s.arcade or 0) > 0 and not Board.Gone(name) then list[#list + 1] = { name = name, score = s.arcade, char = s.char or "gnome" } end
     end
     table.sort(list, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
@@ -286,7 +289,7 @@ end
 function Board.BiggestDrop()
     local who, best = nil, 0
     for name, s in pairs(Board.Table()) do
-        if (s.drop or 0) > best then who, best = name, s.drop end
+        if (s.drop or 0) > best and not Board.Gone(name) then who, best = name, s.drop end
     end
     return who, best > 0 and best or nil
 end
@@ -417,7 +420,8 @@ local function Answer(sender, d)
     end
     for name, at in pairs(d) do
         local r = t[name]
-        if not ns.IsMe(name) and not OwnerOnline(name) and (not r or (r.at or 0) < at) then wants[#wants + 1] = name end
+        if not ns.IsMe(name) and not OwnerOnline(name) and not Board.Gone(name)
+            and (not r or (r.at or 0) < at) then wants[#wants + 1] = name end
     end
     -- each addon in its own order, so two answering at once don't broadcast the same rows first
     table.sort(offers, function(a, b)
@@ -500,7 +504,7 @@ function Board.NewRelay(cfg)
     end
 
     local function Worth(name, r)
-        if type(r) ~= "table" or ns.IsMe(name) or name:find("[:;]") then return false end
+        if type(r) ~= "table" or ns.IsMe(name) or name:find("[:;]") or Board.Gone(name) then return false end
         local ok, yes = pcall(cfg.shown, name, r)
         return ok and yes and true or false
     end
@@ -574,7 +578,8 @@ function Board.NewRelay(cfg)
         end
         for name, at in pairs(d) do
             local r = t[name]
-            if not ns.IsMe(name) and not OwnerOnline(name) and (not r or (tonumber(r.at) or 0) < at) then
+            if not ns.IsMe(name) and not OwnerOnline(name) and not Board.Gone(name)
+                and (not r or (tonumber(r.at) or 0) < at) then
                 wants[#wants + 1] = name
             end
         end
@@ -616,7 +621,7 @@ function Board.NewRelay(cfg)
         if channel ~= "GUILD" then return end
         local at = tonumber(f.v)
         local owner = type(f.o) == "string" and f.o ~= "" and (ns.Full(f.o) or f.o) or nil
-        if not at or not owner or ns.IsMe(owner) or ns.SameName(owner, sender) then return end
+        if not at or not owner or ns.IsMe(owner) or ns.SameName(owner, sender) or Board.Gone(owner) then return end
         if f.p then
             -- one half of a long row: wait for the other
             local key = sender .. "|" .. owner .. "|" .. at
@@ -637,3 +642,259 @@ function Board.NewRelay(cfg)
 
     return relay
 end
+
+---------------------------------------------------------------------------
+-- Renamed characters. Rows and debts are filed by name, so a renamed character showed twice
+-- (its old row kept being passed on, seen 01.12. after a forced rename) and its debts stayed
+-- with a name nobody has any more. What links the two names:
+--   * the character's own addon: its saved data comes along with a rename, so it remembers the
+--     name it had and tells the guild (RENAME, at every login for 30 days). A character renamed
+--     before this version finds its old name as the leaderboard row with exactly its own numbers
+--     and stamp;
+--   * the character's game ID (UnitGUID), which a rename doesn't change: every addon sends its
+--     ID with its hello, and an ID heard before under another name is a rename.
+-- A rename is only taken while the old name is gone from the guild roster and the new one is in
+-- it, and where we know the old name's ID, the IDs have to match. Then the old leaderboard and
+-- wealth rows go, the rename is remembered (so an older addon passing the old row on again
+-- isn't listened to), and every character on the account moves its ledger entries to the new name.
+---------------------------------------------------------------------------
+Board.RENAME_TELL = 30 * 86400 -- a renamed character says so at every login for this long
+Board.NAME_CHECK_AFTER = 12    -- seconds after login (our server spelling is known by then)
+Board.NAME_CHECK_TRIES = 6     -- ...and again every 20 s while the guild roster isn't loaded
+
+local function Key(name) return (ns.Full(name) or ""):lower() end
+
+local function GuildTable(field)
+    ns.db[field] = ns.db[field] or {}
+    local key = GuildKey()
+    ns.db[field][key] = ns.db[field][key] or {}
+    return ns.db[field][key]
+end
+
+-- old name (lowercase) -> { from = old name, to = new name, at = when we learned it }
+local function Renames() return GuildTable("renames") end
+-- game ID -> the name we last heard it with
+local function IDs() return GuildTable("ids") end
+
+local function IDOf(name)
+    for id, n in pairs(IDs()) do
+        if ns.SameName(n, name) then return id end
+    end
+end
+
+--- This character's game ID, or nil.
+function Board.MyID()
+    if type(UnitGUID) ~= "function" then return nil end
+    local ok, id = pcall(UnitGUID, "player")
+    id = ok and Compat.Safe(id) or nil
+    return type(id) == "string" and id ~= "" and #id <= 40 and id or nil
+end
+
+--- True if name is the old name of a renamed character (its rows are no longer taken).
+function Board.Gone(name)
+    if type(name) ~= "string" or name == "" or not ns.db then return false end
+    return Renames()[Key(name)] ~= nil and not ns.IsMe(name)
+end
+
+--- This character's ledger: entries with old move to new (once per rename and character).
+local function MoveLedger(old, new)
+    local c = ns.charDB
+    if not c or type(c.ledger) ~= "table" then return 0 end
+    c.renamesDone = c.renamesDone or {}
+    local tag = Key(old) .. ">" .. Key(new)
+    if c.renamesDone[tag] then return 0 end
+    c.renamesDone[tag] = ns.Ledger.Now()
+    local n = 0
+    for _, e in ipairs(c.ledger) do
+        if type(e.opponent) == "string" and ns.SameName(e.opponent, old) then
+            e.opponent = new
+            n = n + 1
+        end
+    end
+    if type(c.clearedAt) == "table" then
+        local moving = {}
+        for name in pairs(c.clearedAt) do
+            if ns.SameName(name, old) then moving[#moving + 1] = name end
+        end
+        for _, name in ipairs(moving) do
+            c.clearedAt[new] = math.max(c.clearedAt[new] or 0, c.clearedAt[name] or 0)
+            c.clearedAt[name] = nil
+        end
+    end
+    -- mailed gold still waiting for their "yes"
+    for _, list in ipairs({ c.pendingPays or {}, c.askedPays or {} }) do
+        for _, r in pairs(list) do
+            if type(r) == "table" and type(r.to) == "string" and ns.SameName(r.to, old) then r.to = new end
+        end
+    end
+    return n
+end
+
+--- At login (and after a rename): this character's ledger follows every rename the account knows.
+function Board.CatchUpRenames()
+    if not (ns.db and ns.charDB) then return 0 end
+    local n = 0
+    for _, x in pairs(Renames()) do
+        if type(x) == "table" and type(x.from) == "string" and type(x.to) == "string" then
+            n = n + MoveLedger(x.from, x.to)
+        end
+    end
+    return n
+end
+
+--- old is now called new: drop old's rows, remember it, move the ledger.
+function Board.ApplyRename(old, new, quiet)
+    old, new = ns.Full(old), ns.Full(new)
+    if not old or not new or ns.SameName(old, new) or ns.IsMe(old) then return false end
+    local r = Renames()
+    r[Key(new)] = nil -- (renamed back to a name it had before)
+    for _, x in pairs(r) do
+        if type(x) == "table" and ns.SameName(x.to, old) then x.to = new end -- an earlier name of the same character
+    end
+    local known = r[Key(old)] ~= nil and ns.SameName(r[Key(old)].to, new)
+    if not known then r[Key(old)] = { from = old, to = new, at = ns.Ledger.Now() } end
+    for _, t in ipairs({ Board.Table(), ns.Wealth and ns.Wealth.Table() or {} }) do
+        local drop = {}
+        for name in pairs(t) do
+            if ns.SameName(name, old) then drop[#drop + 1] = name end
+        end
+        for _, name in ipairs(drop) do t[name] = nil end
+    end
+    local moved = Board.CatchUpRenames()
+    if not quiet and (not known or moved > 0) then
+        ns.Log("%s is now called %s.%s", old, new, moved > 0
+            and (" Your ledger entries with them (%d) moved to the new name."):format(moved) or "")
+    end
+    if ns.UI then ns.UI.Refresh() end
+    if ns.WealthUI then ns.WealthUI.Refresh() end
+    return true
+end
+
+--- Can we believe old was renamed to new? nil: can't tell yet (no guild roster, or it still
+--- lists the old name - it may not have caught up).
+local function Believable(old, new, id)
+    if not (IsInGuild and IsInGuild()) then return false end
+    ns.Guild.Rebuild()
+    if not ns.Guild.rosterKnown then return nil end
+    if not ns.Guild.IsMember(new) then return false end
+    if ns.Guild.IsMember(old) then return nil end
+    local known = IDOf(old)
+    if known and known ~= id then return false end
+    return true
+end
+
+--- Someone says old is now called new (id: their game ID, if known).
+function Board.TryRename(old, new, id, tries)
+    if type(old) ~= "string" or old == "" or #old > 40 or old:find("[:;|]") or type(new) ~= "string" then return false end
+    old, new = ns.Full(old), ns.Full(new)
+    if not old or not new or ns.SameName(old, new) or ns.IsMe(old) or ns.IsMe(new) then return false end
+    local r = Renames()[Key(old)]
+    if r and ns.SameName(r.to, new) then
+        if id then IDs()[id] = new end
+        return true -- (already known)
+    end
+    local ok = Believable(old, new, id)
+    if ok == nil then
+        tries = (tries or 0) + 1
+        if tries <= 3 then
+            ns.Guild.Request()
+            C_Timer.After(30, function() if ns.db then Board.TryRename(old, new, id, tries) end end)
+        end
+        return false
+    end
+    if not ok then return false end
+    if id then IDs()[id] = new end
+    return Board.ApplyRename(old, new)
+end
+
+--- A guildie's addon told us its game ID (with its hello).
+function Board.HeardID(name, id)
+    if type(id) ~= "string" or id == "" or #id > 40 or not name or ns.IsMe(name) then return end
+    local ids = IDs()
+    local was = ids[id]
+    if not was or ns.SameName(was, name) then
+        ids[id] = ns.Full(name) or name
+        return
+    end
+    Board.TryRename(was, name, id) -- (remembers the new name if it's believed)
+end
+
+-- Before this version a character didn't remember its name: it finds its old one as the
+-- leaderboard row (account-wide, so it came along) with exactly its own numbers and stamp.
+local function MyOldRow()
+    local at = tonumber(ns.charDB.boardAt)
+    if not at or at <= 0 then return nil end
+    local mine = Board.MyStats()
+    if (mine.games or 0) == 0 and (tonumber(mine.wagered) or 0) == 0 then return nil end
+    local want = Row(mine, at)
+    local found
+    for name, r in pairs(Board.Table()) do
+        if not ns.IsMe(name) and (tonumber(r.at) or 0) == at and SameNumbers(r, want) then
+            if found then return nil end -- (two of them: can't tell)
+            found = name
+        end
+    end
+    return found
+end
+
+--- Tells the guild (or one player) this character's recent former names.
+function Board.TellRenames(target)
+    local list = ns.charDB and ns.charDB.formerNames
+    if type(list) ~= "table" then return end
+    local now, id = ns.Ledger.Now(), Board.MyID()
+    for _, x in ipairs(list) do
+        if type(x) == "table" and type(x.name) == "string" and now - (tonumber(x.at) or 0) < Board.RENAME_TELL
+            and not ns.IsMe(x.name) then
+            Comm.Send("RENAME", { o = x.name, g = id }, target)
+        end
+    end
+end
+
+--- A little after login: was this character renamed since it last ran? Only decided with the
+--- guild roster loaded - the old name must have left it and ours be in it (so another spelling
+--- of our own name is never mistaken for an old one).
+function Board.CheckMyName(tries)
+    local c = ns.charDB
+    if not (ns.db and c) then return end
+    local raw = Compat.Safe((UnitName("player")))
+    if type(raw) ~= "string" or raw == "" then return end
+    local old
+    if c.myUnitName then
+        if c.myUnitName ~= raw then old = Board.prevName or c.myUnitName end
+    else
+        old = MyOldRow()
+    end
+    if old and not ns.IsMe(old) and IsInGuild and IsInGuild() then
+        ns.Guild.Rebuild()
+        if not ns.Guild.rosterKnown or not ns.Guild.IsMember(ns.Me()) or ns.Guild.IsMember(old) then
+            -- no roster yet, or it hasn't caught up with the rename: look again in a moment (and
+            -- at the next login - nothing is remembered until it's decided)
+            tries = (tries or 0) + 1
+            if tries == 1 then Board.TellRenames(nil) end -- (names from before still go out)
+            if tries < Board.NAME_CHECK_TRIES then
+                ns.Guild.Request()
+                C_Timer.After(20, function() Board.CheckMyName(tries) end)
+            end
+            return
+        end
+        do
+            c.formerNames = c.formerNames or {}
+            local have = false
+            for _, x in ipairs(c.formerNames) do
+                if type(x) == "table" and ns.SameName(x.name, old) then have = true end
+            end
+            if not have then
+                c.formerNames[#c.formerNames + 1] = { name = ns.Full(old) or old, at = ns.Ledger.Now() }
+                ns.Log("This character used to be called %s - telling the guild, so the leaderboard lists you once and debts follow your new name.", old)
+            end
+            Board.ApplyRename(old, ns.Me(), true)
+        end
+    end
+    c.myUnitName = raw
+    Board.TellRenames(nil)
+end
+
+Comm.On("RENAME", function(f, sender)
+    if type(f.o) ~= "string" or f.o == "" then return end
+    Board.TryRename(f.o, sender, (type(f.g) == "string" and f.g ~= "") and f.g or nil)
+end)
