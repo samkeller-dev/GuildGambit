@@ -188,12 +188,6 @@ end
 
 Games.invites = {} -- game id -> rematch tag ("r" / "d") from invites we received
 
--- Kodo Crossing duels were retired in 2.4.0 (it's in the Arcade, just for fun): an older
--- addon's duel invite gets a polite no instead of waiting for an answer
-ns.Comm.On("KD_INV", function(f, sender)
-    if f.id then ns.Comm.Send("KD_NO", { id = f.id, r = "Kodo Crossing duels were retired in GuildGambit 2.4.0 - it's played in the Arcade now" }, sender) end
-end)
-
 --- True if double or nothing makes sense (the run isn't at nothing).
 function Games.CanDouble()
     return Games.DoubleStake() ~= nil

@@ -273,7 +273,6 @@ local function ShowPlayer(name, list)
         { "Biggest drop", (b.drop or 0) > 0 and ("rolled a 1 from 1-" .. b.drop) or "-" },
         { "Nemesis", e.nemesis and (ns.Short(e.nemesis) .. "  " .. Signed(-(e.nemesisNet or 0))) or "-" },
         { "Victim", e.victim and (ns.Short(e.victim) .. "  " .. Signed(e.victimNet or 0)) or "-" },
-        { "Kodo best", (b.arcade or 0) > 0 and tostring(b.arcade) or "-" },
     }
     if not me then
         local bal = ns.Ledger.Balance(name)

@@ -166,9 +166,6 @@ function Board.MyStats()
     end
     local _, raceFile = UnitRace("player")
     s.race, s.sex = Compat.Safe(raceFile), Compat.Safe(UnitSex("player"))
-    -- Kodo Crossing: best run ever, and the character it was run with
-    s.arcade = ns.charDB.arcadeBest or 0
-    s.char = ns.Arcade and ns.Arcade.Character() or "gnome"
     return s
 end
 
@@ -186,13 +183,12 @@ local function Row(s, at)
         net = tonumber(s.net) or 0, games = tonumber(s.games) or 0, wins = tonumber(s.wins) or 0,
         losses = tonumber(s.losses) or 0, best = tonumber(s.best) or 0, wagered = tonumber(s.wagered) or 0,
         streak = tonumber(s.streak) or 0, drop = tonumber(s.drop) or 0,
-        arcade = tonumber(s.arcade) or 0, char = s.char,
         race = s.race, sex = tonumber(s.sex), seen = time(),
         at = tonumber(at) or 0, -- when its owner's numbers last changed: the newest wins
     }
 end
 
-local SAME = { "net", "games", "wins", "losses", "best", "wagered", "streak", "drop", "arcade", "char", "race", "sex" }
+local SAME = { "net", "games", "wins", "losses", "best", "wagered", "streak", "drop", "race", "sex" }
 local function SameNumbers(a, b)
     for _, k in ipairs(SAME) do if a[k] ~= b[k] then return false end end
     return true
@@ -211,7 +207,7 @@ end
 
 local function Fields(s)
     return { n = s.net, g = s.games, w = s.wins, l = s.losses, b = s.best, t = s.wagered or 0,
-        k = s.streak or 0, d = s.drop or 0, ar = s.arcade or 0, ac = s.char or "",
+        k = s.streak or 0, d = s.drop or 0,
         r = s.race or "", x = s.sex or 0 }
 end
 
@@ -271,20 +267,6 @@ function Board.Ranked()
     return list
 end
 
---- Kodo Crossing high scores: { { name, score, char } }, best first.
-function Board.HighScores()
-    Board.CleanSelf()
-    local list = {}
-    for name, s in pairs(Board.Table()) do
-        if (s.arcade or 0) > 0 and not Board.Gone(name) then list[#list + 1] = { name = name, score = s.arcade, char = s.char or "gnome" } end
-    end
-    table.sort(list, function(a, b)
-        if a.score ~= b.score then return a.score > b.score end
-        return a.name < b.name
-    end)
-    return list
-end
-
 --- The guild's biggest drop to 1 this season: name, range (or nil).
 function Board.BiggestDrop()
     local who, best = nil, 0
@@ -296,7 +278,7 @@ end
 
 local function FromFields(f)
     return { net = f.n, games = f.g, wins = f.w, losses = f.l, best = f.b, wagered = f.t,
-        streak = f.k, drop = f.d, arcade = f.ar, char = f.ac ~= "" and f.ac or nil,
+        streak = f.k, drop = f.d,
         race = f.r ~= "" and f.r or nil, sex = f.x }
 end
 
@@ -331,7 +313,7 @@ end
 
 -- rows worth passing on: anyone who shows on a list
 local function Shown(r)
-    return (r.games or 0) > 0 or (tonumber(r.wagered) or 0) > 0 or (r.arcade or 0) > 0
+    return (r.games or 0) > 0 or (tonumber(r.wagered) or 0) > 0
 end
 
 -- an owner who is online sends their own row: no need to pass it on

@@ -729,78 +729,6 @@ local function ClampScroll(owner, total, visible, first)
     return owner.offset
 end
 
--- Leaderboard sub-tabs: Gold (the podium) and Kodo Crossing (high scores).
-local HS_ROWS, HS_ROW_H = 10, 32
-
-local function BuildHighScores(p)
-    p.view = "gold"
-    local function Sub(label, view, anchor, x)
-        local b = Button(p, label, 110, function()
-            p.view = view
-            UI.Refresh()
-        end)
-        b:SetPoint(anchor, x, 0)
-        return b
-    end
-    p.subGold = Sub("Gold", "gold", "TOPLEFT", 0)
-    p.subKodo = Sub("Kodo Crossing", "kodo", "TOPRIGHT", 0)
-
-    local hs = CreateFrame("Frame", nil, p)
-    p.hs = hs
-    hs:SetPoint("TOPLEFT", 0, -30)
-    hs:SetPoint("BOTTOMRIGHT", 0, 0)
-    hs.title = Label(hs, "Kodo Crossing - high scores", "GameFontNormalLarge")
-    hs.title:SetPoint("TOP", 0, 0)
-    hs.empty = Label(hs, "|cff888888No runs yet. Play in the Arcade tab!|r", "GameFontHighlight")
-    hs.empty:SetPoint("TOP", 0, -40)
-    hs.rows = {}
-    hs.area = CreateFrame("Frame", nil, hs)
-    hs.area:SetPoint("TOP", 0, -26)
-    hs.area:SetSize(W - 40, HS_ROWS * HS_ROW_H)
-    for i = 1, HS_ROWS do
-        local r = CreateFrame("Frame", nil, hs.area)
-        r:SetSize(W - 60, HS_ROW_H)
-        r:SetPoint("TOP", 0, -(i - 1) * HS_ROW_H)
-        r.rank = Label(r, i .. ".", "GameFontNormalLarge")
-        r.rank:SetPoint("LEFT", 10, 0)
-        r.icon = r:CreateTexture(nil, "ARTWORK")
-        r.icon:SetSize(28, 28)
-        r.icon:SetPoint("LEFT", 50, 0)
-        r.name = Label(r, "", "GameFontHighlightLarge")
-        r.name:SetPoint("LEFT", 90, 0)
-        r.score = Label(r, "", "GameFontNormalLarge")
-        r.score:SetPoint("RIGHT", -10, 0)
-        hs.rows[i] = r
-    end
-    AddScroll(hs, hs.area)
-    hs.scrollUp:SetPoint("TOPRIGHT", 0, 2)
-    hs.scrollDown:SetPoint("BOTTOMRIGHT", 0, 0)
-    hs.me = Label(hs, "", "GameFontNormal")
-    hs.me:SetPoint("BOTTOMLEFT", 0, 0)
-    hs:Hide()
-end
-
-local function RefreshHighScores(p)
-    local hs = p.hs
-    local list = ns.Board.HighScores()
-    hs.empty:SetShown(#list == 0)
-    local medal = { "ffd100", "c0c8d8", "d08048" }
-    local offset = ClampScroll(hs, #list, HS_ROWS)
-    for i, r in ipairs(hs.rows) do
-        local n = offset + i
-        local e = list[n]
-        r:SetShown(e ~= nil)
-        if e then
-            r.rank:SetText(n .. ".")
-            ns.Arcade.SetSprite(r.icon, e.char or "gnome")
-            local name = ns.IsMe(e.name) and ("|cffffd100" .. ns.Short(e.name) .. "|r") or ns.Short(e.name)
-            r.name:SetText(name)
-            r.score:SetText(("|cff%s%d|r"):format(medal[n] or "ffffff", e.score))
-        end
-    end
-    hs.me:SetText(("Your best: |cffffd100%d|r"):format(ns.Arcade.Best()))
-end
-
 local function BuildBoard(p)
     p.podium = {}
     for rank, spec in ipairs(PODIUM) do
@@ -865,7 +793,6 @@ local function BuildBoard(p)
     p.drop = Label(p, "", "GameFontHighlight")
     p.drop:SetPoint("BOTTOMLEFT", 0, 20)
     p.drop:SetWidth(W - 40)
-    BuildHighScores(p)
 end
 
 ---------------------------------------------------------------------------
@@ -934,7 +861,7 @@ end
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
-local TABS = { { "play", "Play" }, { "live", "Live" }, { "ledger", "Ledger" }, { "board", "Leaderboard" }, { "arcade", "Arcade" } }
+local TABS = { { "play", "Play" }, { "live", "Live" }, { "ledger", "Ledger" }, { "board", "Leaderboard" } }
 local LOG_LINES = 5 -- the log at the bottom: one line each, newest last, never taller than this
 
 local function SelectTab(name)
@@ -989,35 +916,6 @@ local function Build()
 
     BuildPlay(Panel("play"))
     BuildLive(Panel("live"))
-    if ns.Arcade then
-        -- two games share the Arcade tab, each on its own frame; a button swaps them
-        local arcade = Panel("arcade")
-        local kodo = CreateFrame("Frame", nil, arcade)
-        kodo:SetAllPoints()
-        local ok, err = pcall(ns.Arcade.Build, kodo)
-        if not ok then ns.Print("|cffff4040the Arcade tab failed to build: %s|r", tostring(err)) end
-        if ns.Roller and ns.Roller.UI then
-            local roller = CreateFrame("Frame", nil, arcade)
-            roller:SetAllPoints()
-            roller:Hide()
-            local ok2, err2 = pcall(ns.Roller.UI.Build, roller)
-            if ok2 then
-                local swap = Button(arcade, "", 100, function() UI.ArcadeGame(ns.db.arcadeGame == "roller" and "kodo" or "roller") end)
-                swap:SetPoint("TOPLEFT", 0, 2)
-                swap:SetFrameLevel(arcade:GetFrameLevel() + 40)
-                function UI.ArcadeGame(which)
-                    which = which == "roller" and "roller" or "kodo"
-                    ns.db.arcadeGame = which
-                    kodo:SetShown(which == "kodo")
-                    roller:SetShown(which == "roller")
-                    swap:SetText(which == "roller" and "Kodo Crossing" or "High Roller")
-                end
-                UI.ArcadeGame(ns.db.arcadeGame)
-            else
-                ns.Print("|cffff4040High Roller failed to build: %s|r", tostring(err2))
-            end
-        end
-    end
     BuildLedger(Panel("ledger"))
     BuildBoard(Panel("board"))
 
@@ -1217,19 +1115,6 @@ local function NetText(e)
 end
 
 local function RefreshBoard(p)
-    -- Gold (the podium) or Kodo Crossing (high scores)
-    local kodo = p.view == "kodo"
-    if kodo then p.subKodo:Disable() p.subGold:Enable() else p.subGold:Disable() p.subKodo:Enable() end
-    p.hs:SetShown(kodo)
-    for _, s in ipairs(p.podium) do s:SetShown(not kodo) end
-    p.me:SetShown(not kodo)
-    p.drop:SetShown(not kodo)
-    if kodo then
-        for _, r in ipairs(p.rows) do r:Hide() end
-        for _, l in ipairs(p.rowHeads) do l:Hide() end
-        p.scrollUp:Hide() p.scrollDown:Hide() p.scrollText:Hide()
-        return RefreshHighScores(p)
-    end
     local ranked = ns.Board.Ranked()
     for rank, s in ipairs(p.podium) do
         local e = ranked[rank]

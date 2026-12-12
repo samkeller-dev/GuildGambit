@@ -5,6 +5,10 @@ Newest first. Versioning rules: see VERSIONING.md. Add new changes under "Unrele
 
 ## Unreleased
 
+## 2.8.0 - 2026-12-10
+
+- **The arcade is gone.** Kodo Crossing, High Roller, the Arcade tab, the Kodo Crossing high scores on the leaderboard, "Kodo best" on player cards and the `/gg arcade`, `/gg kodo` and `/gg roller` commands are removed, with all their art. Saved arcade scores and High Roller progress are cleared. Deathroll, blackjack, coinflip, the lottery and the wealth chart are unchanged, and older addons still read your leaderboard row as before.
+
 ## 2.7.2 - 2026-12-01
 
 - **Renamed characters show once, and their debts follow them.** The leaderboard, wealth chart and ledgers file everything by name, so a renamed character showed up twice (the old name's row kept being passed on) and debts stayed with a name nobody has. A renamed character's addon now tells the guild its old name at every login for 30 days, and every addon also sends its character's game ID, which a rename doesn't change. Other addons then drop the old row, ignore it if an older addon passes it on again, and move their ledger entries to the new name (with a line in chat). A rename is only believed while the old name is gone from the guild roster and the new one is in it, and where the old name's game ID is known, it has to match.
