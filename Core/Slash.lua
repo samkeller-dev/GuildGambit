@@ -25,7 +25,7 @@ local HELP = {
     "/gg dnd - do not disturb: turn down every incoming challenge (again to turn it off)",
     "/gg gmute - stop posting your wins in guild chat (again to turn it back on)",
     "/gg remind - who owes whom, now | /gg remind on|off - the reminder at login",
-    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n> at a mailbox | the creator: /gg lottery announce|date|draw|close | the pot: /gg lottery confirm|unconfirm <name>",
+    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n> at a mailbox | the creator: /gg lottery announce|date|draw|close | the pot: /gg lottery confirm|unconfirm <name> | the creator: /gg lottery remove|restore <name>, add <n> <name> (tickets sold by hand)",
     "Right-click a guildie (chat name, portrait, guild list) > Challenge - uses the wager on the Play tab",
     "After a game: Rematch or Double or nothing",
     "/gg sound on|off - sound effects | /gg options - the settings page (Options > AddOns)",
@@ -240,6 +240,14 @@ commands.lottery = function(action, n, ...)
     elseif action == "date" then ns.LotteryUI.ShowDateForm()
     elseif action == "confirm" then ns.Lottery.Confirm(who ~= "" and who or nil)
     elseif action == "unconfirm" then ns.Lottery.Confirm(who ~= "" and who or nil, true)
+    elseif action == "remove" then ns.Lottery.Remove(who ~= "" and who or nil)
+    elseif action == "restore" then ns.Lottery.Remove(who ~= "" and who or nil, true)
+    elseif action == "add" then
+        -- "/gg lottery add 2 Name": tickets sold by hand
+        local name = table.concat({ ... }, " "):gsub("^%s+", ""):gsub("%s+$", "")
+        local k = tonumber(n)
+        if not k or name == "" then ns.Print("Use /gg lottery add <tickets> <player>.") return end
+        ns.Lottery.AddByHand(name, k)
     else ns.UI.ShowLottery() end
 end
 commands.lotto = commands.lottery

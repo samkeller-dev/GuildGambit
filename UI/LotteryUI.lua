@@ -13,7 +13,7 @@ local RIGHT = 272 -- x of the right-hand column
 LUI.SPIN = ns.Lottery and ns.Lottery.REVEAL or 5 -- seconds the draw's number spins before it stops on the winning ticket
 LUI.HOLD = 8      -- seconds the result stays up afterwards
 
-local view, form
+local view, form, edit
 
 ---------------------------------------------------------------------------
 -- Small builders (the same look as the main window's)
@@ -325,13 +325,20 @@ function LUI.Build(p)
     for i = 1, ROWS do
         local r = CreateFrame("Button", nil, view.listArea)
         r:SetSize(244, ROW_H)
-        -- the pot character clicks a row to confirm (or take back) that player's gold by hand
-        r:SetScript("OnClick", function(self) LUI.ConfirmRow(self.entry) end)
+        -- the creator clicks a row to change that entrant (remove, add tickets by hand); the pot
+        -- character clicks it to confirm (or take back) that player's gold by hand
+        r:SetScript("OnClick", function(self)
+            if self.canEdit then LUI.ShowEdit(self.entry.name) else LUI.ConfirmRow(self.entry) end
+        end)
         r:SetScript("OnEnter", function(self)
-            if not self.canConfirm or not GameTooltip then return end
+            if not GameTooltip or not (self.canEdit or self.canConfirm) then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText(self.entry.manual and "Click to take back your confirmation"
-                or (self.entry.verified and "Their gold has arrived" or "Click to confirm their gold arrived (if the addon missed the mail)"))
+            if self.canEdit then
+                GameTooltip:SetText("Click to change " .. ns.Short(self.entry.name) .. "'s tickets")
+            else
+                GameTooltip:SetText(self.entry.manual and "Click to take back your confirmation"
+                    or (self.entry.verified and "Their gold has arrived" or "Click to confirm their gold arrived (if the addon missed the mail)"))
+            end
             GameTooltip:Show()
         end)
         r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -407,6 +414,8 @@ function LUI.Build(p)
     view.close:SetPoint("LEFT", view.announce, "RIGHT", 8, 0)
     view.changeDate = Button(view, "Change draw date", 150, function() LUI.ShowDateForm() end)
     view.changeDate:SetPoint("TOPLEFT", RIGHT, -262)
+    view.addHand = Button(view, "Add tickets by hand", 150, function() LUI.ShowEdit(nil) end)
+    view.addHand:SetPoint("TOPLEFT", RIGHT, -288)
 
     BuildDraw(view)
     return view
@@ -460,6 +469,9 @@ function LUI.Refresh()
     view.announce:SetShown(creatorOpen and true or false)
     view.close:SetShown(creatorOpen and true or false)
     view.changeDate:SetShown(creatorOpen and true or false)
+    view.addHand:SetShown(creatorOpen and true or false)
+    if creatorOpen and (Lot.drawing or Lot.Countdown(L)) then view.addHand:Disable() else view.addHand:Enable() end
+    if not creatorOpen and edit and edit:IsShown() then edit:Hide() end
     if creatorOpen then
         view.announce:SetText(L.announced and "Announce again" or "Announce")
         if Lot.Now() < Lot.SalesClose(L) then view.announce:Enable() else view.announce:Disable() end
@@ -510,10 +522,14 @@ function LUI.Refresh()
             r.name:SetText(name)
             r.n:SetText(tostring(e.n))
             r.stake:SetText(ns.Money(e.stake))
-            r.paid:SetText(e.manual and "|cff20ff20confirmed|r" or (e.verified and "|cff20ff20received|r"
+            r.paid:SetText(e.removed and "|cffff4040removed|r"
+                or (e.hand > 0 and e.hand >= e.n and "|cff20ff20by hand|r")
+                or (e.manual and "|cff20ff20confirmed|r") or (e.verified and "|cff20ff20received|r")
                 or (e.unpaid > 0 and "|cffff4040not paid|r")
-                or (e.received > 0 and "|cffffd100part|r" or "|cff888888in mail|r")))
+                or (e.received > 0 and "|cffffd100part|r" or "|cff888888in mail|r"))
+            if e.removed then r.name:SetText("|cff888888" .. ns.Short(e.name) .. "|r") end
             r.entry, r.canConfirm = e, ns.IsMe(L.pot) and (L.state == "open" or L.state == "drawn")
+            r.canEdit = creatorOpen and true or false
         end
     end
     view.empty:SetShown(#players == 0)
@@ -547,6 +563,18 @@ function LUI.Refresh()
     elseif L.state == "open" then
         hint = "Ticket sales have closed."
     end
+    if L.state == "open" and (ns.IsMe(L.pot) or ns.IsMe(L.by)) then
+        local lines, handN = {}, 0
+        for _, e in ipairs(players) do handN = handN + e.hand end
+        if handN > 0 and not ns.IsMe(L.pot) then
+            lines[#lines + 1] = ("Sold by hand: %d ticket%s - give %s to %s."):format(handN, handN == 1 and "" or "s",
+                ns.Money(handN * L.price), ns.Short(L.pot))
+        end
+        for _, r in ipairs(Lot.RemovedRefunds(L)) do
+            lines[#lines + 1] = ("Removed: %s - %s mails back %s"):format(ns.Short(r.to), ns.Short(L.pot), ns.Money(r.amount))
+        end
+        if #lines > 0 then hint = (hint ~= "" and (hint .. "\n") or "") .. table.concat(lines, "\n") end
+    end
 
     -- after the draw: what the pot character still has to do by hand
     if L.state == "drawn" then
@@ -559,7 +587,8 @@ function LUI.Refresh()
             lines[#lines + 1] = "|cff20ff20Winner paid.|r"
         end
         for _, r in ipairs(owes.refunds) do
-            lines[#lines + 1] = ("Missed the draw: %s - refund %s"):format(ns.Short(r.to), ns.Money(r.amount))
+            lines[#lines + 1] = ("%s: %s - refund %s"):format(r.removed and "Removed" or "Missed the draw",
+                ns.Short(r.to), ns.Money(r.amount))
         end
         local unpaid = {}
         for _, e in ipairs(players) do
@@ -807,5 +836,112 @@ function LUI.ShowDateForm()
     form:Show()
 end
 
+---------------------------------------------------------------------------
+-- The creator's entrant editor: one small panel beside the page
+---------------------------------------------------------------------------
+local function BuildEdit()
+    local f = CreateFrame("Frame", "GuildGambitLotteryEdit", UIParent, "BackdropTemplate")
+    edit = f
+    f.pick, f.key = false, false -- the player picked from the list / the one being edited
+    f:SetSize(250, 190)
+    f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
+    f:EnableMouse(true)
+    f:SetBackdrop({
+        bgFile = Art.GAME.dialogBg, edgeFile = Art.GAME.dialogBorder,
+        tile = true, tileSize = 32, edgeSize = 32, insets = { left = 11, right = 12, top = 12, bottom = 11 },
+    })
+    tinsert(UISpecialFrames, "GuildGambitLotteryEdit")
+    f.title = Label(f, "", "GameFontNormalLarge")
+    f.title:SetPoint("TOP", 0, -18)
+    f.title:SetWidth(210)
+    f.title:SetWordWrap(false)
+    -- (only for "Add tickets by hand": the player's name, typed)
+    f.nameL = Label(f, "Player:", "GameFontHighlightSmall")
+    f.nameL:SetPoint("TOPLEFT", 20, -46)
+    f.name = Input(f, 150, "", 40)
+    f.name:SetNumeric(false) -- (a name, not a number)
+    f.name:SetPoint("LEFT", f.nameL, "RIGHT", 10, 0)
+    f.name:SetScript("OnTextChanged", function() LUI.RefreshEdit() end)
+    f.status = Label(f, "", "GameFontHighlightSmall")
+    f.status:SetWidth(210)
+    -- (only for a player clicked on the list)
+    f.remove = Button(f, "Remove from lottery", 170, function()
+        local L = ns.Lottery.Current()
+        if not L or not f.key then return end
+        if ns.Lottery.Remove(f.key, ns.Lottery.Removed(L, f.key)) then LUI.RefreshEdit() end
+    end)
+    f.remove:SetPoint("TOP", 0, -86)
+    f.addL = Label(f, "Add tickets sold by hand:", "GameFontHighlightSmall")
+    f.count = Input(f, 30, "1", 3)
+    f.count:SetPoint("LEFT", f.addL, "RIGHT", 8, 0)
+    f.addBtn = Button(f, "Add", 50, function()
+        if f.key and ns.Lottery.AddByHand(f.key, Num(f.count)) then LUI.RefreshEdit() end
+    end)
+    f.addBtn:SetPoint("LEFT", f.count, "RIGHT", 6, 0)
+    local close = Button(f, "Close", 80, function() f:Hide() end)
+    close:SetPoint("BOTTOM", 0, 16)
+    f:Hide()
+end
+
+--- Lays the editor out for a player picked from the list (pick) or a typed name.
+local function EditLayout(pick)
+    edit.nameL:SetShown(not pick)
+    edit.name:SetShown(not pick)
+    edit.status:ClearAllPoints()
+    edit.status:SetPoint("TOPLEFT", 20, pick and -44 or -70)
+    edit.remove:SetShown(pick and true or false)
+    edit.addL:ClearAllPoints()
+    edit.addL:SetPoint("TOPLEFT", 20, pick and -124 or -104)
+end
+
+--- Updates the editor: the player picked from the list, or the name typed in its box.
+function LUI.RefreshEdit()
+    if not edit or not edit:IsShown() then return end
+    local Lot = ns.Lottery
+    local L = Lot.Current()
+    if not L or L.state ~= "open" or not ns.IsMe(L.by) then edit:Hide() return end
+    local key = edit.pick
+    if not key then
+        local typed = (edit.name:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if typed ~= "" then
+            key = ns.Full(typed)
+            for _, e in ipairs(Lot.Players(L)) do if ns.SameName(e.name, typed) then key = e.name end end
+        end
+    end
+    edit.key = key or false
+    edit.title:SetText(edit.pick and ns.Short(edit.pick) or "Add tickets by hand")
+    if not key then
+        edit.status:SetText("|cff888888Type the player's name.|r")
+        edit.addBtn:Disable()
+        return
+    end
+    local n, hand, removed = Lot.TicketsOf(L, key), Lot.HandTickets(L, key), Lot.Removed(L, key)
+    local got = L.received[key] or 0
+    edit.status:SetText(("%s%d ticket%s%s%s"):format(removed and "|cffff4040Removed from the lottery.|r " or "",
+        n, n == 1 and "" or "s", hand > 0 and (" (" .. hand .. " by hand)") or "",
+        got > 0 and ("\n%s has %s of their gold%s"):format(ns.Short(L.pot), ns.Money(got), removed and " to mail back" or "") or ""))
+    edit.remove:SetText(removed and "Put back in the lottery" or "Remove from lottery")
+    if n < L.max then edit.addBtn:Enable() else edit.addBtn:Disable() end
+end
+
+--- The creator: open the editor for `name` (a player clicked on the list), or with nil to type a
+--- name (a last-minute buyer).
+function LUI.ShowEdit(name)
+    local L = ns.Lottery.Current()
+    if not L or L.state ~= "open" or not ns.IsMe(L.by) then return end
+    if not edit then BuildEdit() end
+    edit:ClearAllPoints()
+    if view then edit:SetPoint("TOPLEFT", view, "TOPRIGHT", 4, 0) else edit:SetPoint("CENTER") end
+    edit.pick = name or false
+    EditLayout(name ~= nil)
+    edit.count:SetText("1")
+    edit:Show()
+    edit.name:SetText("")
+    if name then edit.name:ClearFocus() else edit.name:SetFocus() end
+    LUI.RefreshEdit()
+end
+
+function LUI.Edit() return edit end
 function LUI.Form() return form end
 function LUI.View() return view end

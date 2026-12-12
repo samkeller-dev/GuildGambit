@@ -5,6 +5,13 @@ Newest first. Versioning rules: see VERSIONING.md. Add new changes under "Unrele
 
 ## Unreleased
 
+## 2.9.0 - 2026-12-12
+
+- **Lottery: the creator can change the entrants.** Click a name on the lottery page to remove that player or add tickets for them by hand; "Add tickets by hand" also takes a name, for a last-minute buyer who gives you the gold. Works until the draw starts. Also `/gg lottery remove|restore <name>` and `/gg lottery add <n> <name>`.
+  - A removed player's tickets (hand-added ones too) leave the draw everywhere, they can't buy more, and their addon tells them. Gold the pot character got from them shows as owed back, on the page before the draw and on the refund list after it. "Put back" undoes a removal. You can still add tickets by hand for a removed player.
+  - Hand-added tickets count in the draw even after the mailbox check, never past the ticket limit. The gold is with the creator: the page reminds you to pass it to the pot character.
+  - Every addon keeps the creator's latest edits and passes them on to guildies who were offline. Older versions still show the old tickets, but the draw is right as long as the creator draws with 2.9.0.
+
 ## 2.8.0 - 2026-12-10
 
 - **The arcade is gone.** Kodo Crossing, High Roller, the Arcade tab, the Kodo Crossing high scores on the leaderboard, "Kodo best" on player cards and the `/gg arcade`, `/gg kodo` and `/gg roller` commands are removed, with all their art. Saved arcade scores and High Roller progress are cleared. Deathroll, blackjack, coinflip, the lottery and the wealth chart are unchanged, and older addons still read your leaderboard row as before.

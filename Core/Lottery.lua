@@ -21,6 +21,13 @@
 -- The result goes out with the exact ticket list used, so every player can check theirs were
 -- in it; any that weren't are listed as owed back. Paying the winner (and any such refund) is
 -- done by hand by the pot character, who marks it done for everyone to see.
+--
+-- The creator can also change the entrants by hand (2.9.0): remove a player (all their tickets
+-- leave the draw, they can't buy more, and any gold the pot character got from them is owed
+-- back) and add tickets sold by hand (gold handed to the creator, say a last-minute buyer) -
+-- also for a removed player.
+-- These edits are one set, numbered: each change sends the whole set with a higher number, and
+-- every addon keeps the highest-numbered set it has heard in full (from the creator, or passed on).
 local ADDON_NAME, ns = ...
 local Comm, Compat = ns.Comm, ns.Compat
 
@@ -118,6 +125,7 @@ function Lottery.Previous() return Lottery.Data().prev end
 local function Fresh(L)
     L.tickets, L.received, L.collected, L.inbox = L.tickets or {}, L.received or {}, L.collected or {}, L.inbox or {}
     L.taking, L.manual = L.taking or {}, L.manual or {} -- (pot character only)
+    L.edits = L.edits or {} -- name -> { rm = true or nil, add = tickets sold by hand }: the creator's edits
     return L
 end
 
@@ -126,17 +134,48 @@ function Lottery.SalesOpen(L)
     return L ~= nil and L.state == "open" and L.announced == true and Now() < Lottery.SalesClose(L)
 end
 
---- A player's tickets: what they claim or what their gold pays for, whichever is more, up to the limit.
-function Lottery.TicketsOf(L, name)
-    local claimed = L.tickets[name] or 0
-    local paid = L.price > 0 and math.floor((L.received[name] or 0) / L.price) or 0
-    return math.min(L.max, math.max(claimed, paid))
+--- True if the creator removed this player from the lottery.
+function Lottery.Removed(L, name)
+    local e = L.edits and L.edits[name]
+    return e ~= nil and e.rm == true
 end
 
---- The tickets a player's gold (as the pot character's mailbox saw it) pays for, up to the limit.
+--- Tickets the creator added by hand for this player (sold for gold handed to the creator).
+function Lottery.HandTickets(L, name)
+    local e = L.edits and L.edits[name]
+    return e and e.add or 0
+end
+
+--- A player's tickets: what they claim or what their gold pays for, whichever is more (nothing
+--- once removed), plus any added by hand - never more than the limit.
+function Lottery.TicketsOf(L, name)
+    local bought = 0
+    if not Lottery.Removed(L, name) then
+        local claimed = L.tickets[name] or 0
+        local paid = L.price > 0 and math.floor((L.received[name] or 0) / L.price) or 0
+        bought = math.max(claimed, paid)
+    end
+    return math.min(L.max, bought + Lottery.HandTickets(L, name))
+end
+
+--- The tickets a player's gold pays for, up to the limit: what the pot character's mailbox saw
+--- (nothing once removed), plus any added by hand (the creator has that gold).
 function Lottery.PaidTickets(L, name)
     if (L.price or 0) <= 0 then return 0 end
-    return math.min(L.max, math.floor((L.received[name] or 0) / L.price))
+    local mailed = Lottery.Removed(L, name) and 0 or math.floor((L.received[name] or 0) / L.price)
+    return math.min(L.max, mailed + Lottery.HandTickets(L, name))
+end
+
+--- Gold the pot character got from removed players: { { to, amount } }, by name. It's owed back.
+function Lottery.RemovedRefunds(L)
+    local out = {}
+    if not L then return out end
+    Fresh(L)
+    for name, e in pairs(L.edits) do
+        if e.rm and (L.received[name] or 0) > 0 then out[#out + 1] = { to = name, amount = L.received[name] } end
+    end
+    table.sort(out, function(a, b) return a.to < b.to end)
+    return out
 end
 
 --- The time from which the pot character's mailbox shows every ticket's gold: all ticket mail
@@ -164,10 +203,12 @@ function Lottery.Players(L)
     local names, out = {}, {}
     for name in pairs(L.tickets) do names[name] = true end
     for name in pairs(L.received) do names[name] = true end
+    for name in pairs(L.edits) do names[name] = true end
     local checked = Lottery.MailChecked(L)
     for name in pairs(names) do
         local n = Lottery.TicketsOf(L, name)
-        if n > 0 then
+        local removed = Lottery.Removed(L, name)
+        if n > 0 or removed then
             local received = L.received[name] or 0
             local paidN = math.min(n, Lottery.PaidTickets(L, name))
             -- (a ticket that made the draw counts, whatever the gold)
@@ -175,10 +216,13 @@ function Lottery.Players(L)
             local unpaid = checked and n - math.max(paidN, inDraw) or 0
             out[#out + 1] = { name = name, n = n, stake = n * L.price, received = received,
                 verified = received >= n * L.price, unpaid = math.max(0, unpaid),
-                manual = (L.manual[name] or 0) > (L.collected[name] or 0) + (L.inbox[name] or 0) }
+                manual = (L.manual[name] or 0) > (L.collected[name] or 0) + (L.inbox[name] or 0),
+                removed = removed, hand = math.min(n, Lottery.HandTickets(L, name)) }
+            if removed then out[#out].verified = n > 0 end -- (their tickets, if any, were added by hand)
         end
     end
     table.sort(out, function(a, b)
+        if a.removed ~= b.removed then return b.removed end -- (removed players last)
         if a.n ~= b.n then return a.n > b.n end
         return a.name < b.name
     end)
@@ -292,6 +336,24 @@ local function SendReceipts(L, target)
     end
 end
 
+--- The creator's edits (or - anyone else - the copy we hold, passed on marked fw), numbered i of
+--- n: a set is only taken once every part of it has arrived. "name:removed:added;...".
+local function SendEdits(L, target)
+    local er = L.editRev or 0
+    if er <= 0 then return end
+    local items = {}
+    for name, e in pairs(L.edits) do
+        if e.rm or (e.add or 0) > 0 then items[#items + 1] = ("%s:%d:%d"):format(name, e.rm and 1 or 0, e.add or 0) end
+    end
+    table.sort(items)
+    local fw = not ns.IsMe(L.by) and 1 or nil
+    if #items == 0 then
+        Comm.Send("LOT_ED", { id = L.id, er = er, i = 1, n = 1, b = "", fw = fw }, target)
+        return
+    end
+    Batches(items, function(i, n, part) Comm.Send("LOT_ED", { id = L.id, er = er, i = i, n = n, b = part, fw = fw }, target) end)
+end
+
 local function SendResult(L, target)
     if L.state ~= "drawn" then return end
     Comm.Send("LOT_WIN", { id = L.id, w = L.winner or "", r = L.roll or 0, n = L.drawnTotal or 0,
@@ -311,6 +373,7 @@ local function ShareCurrent(L, target)
     Comm.Send("LOT_NEW", NewFields(L), target)
     SendClaims(L, target)
     SendReceipts(L, target)
+    SendEdits(L, target)
     SendResult(L, target)
 end
 
@@ -587,6 +650,141 @@ Comm.On("LOT_RCV", function(f, sender)
     if L.state == "drawn" then CheckMissed(L) end
     Changed()
 end)
+
+---------------------------------------------------------------------------
+-- The creator's edits: removed players and tickets added by hand
+---------------------------------------------------------------------------
+local edParts = {} -- sender|id -> { er, n, got = { [i] = part } }
+
+--- Tells me about an edit that concerns me (once per change).
+local function TellMine(L, old)
+    local me
+    for name in pairs(L.edits) do if ns.IsMe(name) then me = name end end
+    for name in pairs(old) do if ns.IsMe(name) then me = me or name end end
+    if not me then return end
+    local was, now = old[me] or {}, L.edits[me] or {}
+    if now.rm and not was.rm then
+        local got = L.received[me] or 0
+        ns.Log("|cffff8040%s removed you from the guild lottery|r - you can't buy more tickets.%s", ns.Short(L.by),
+            got > 0 and (" %s will mail your %s back."):format(ns.Short(L.pot), ns.Money(got)) or "")
+    elseif was.rm and not now.rm then
+        ns.Log("%s put you back in the guild lottery.", ns.Short(L.by))
+    end
+    local added = (now.add or 0) - (was.add or 0)
+    if added > 0 then
+        ns.Log("%s added %d lottery ticket%s for you by hand.", ns.Short(L.by), added, added == 1 and "" or "s")
+    elseif added < 0 and not now.rm then
+        ns.Log("%s removed %d lottery ticket%s they had added for you by hand.", ns.Short(L.by), -added, added == -1 and "" or "s")
+    end
+end
+
+-- the creator's edits: from the creator, or (passed on) from any guildie - except to the creator,
+-- whose own copy is the truth. The highest-numbered complete set wins everywhere.
+Comm.On("LOT_ED", function(f, sender)
+    local L = Lottery.Current()
+    if not L or L.id ~= f.id then return end
+    if f.fw == "1" then
+        if ns.IsMe(L.by) or not ns.Guild.Allowed(sender) then return end
+    elseif not ns.SameName(sender, L.by) then
+        return
+    end
+    Fresh(L)
+    local er, i, n = tonumber(f.er), tonumber(f.i), tonumber(f.n)
+    if not (er and i and n) or er ~= math.floor(er) or er >= 1e9 or n < 1 or n > 100 or i < 1 or i > n then return end
+    if er <= (L.editRev or 0) then return end
+    local key = tostring(sender) .. "|" .. tostring(f.id)
+    local set = edParts[key]
+    if not set or set.er ~= er or set.n ~= n then
+        set = { er = er, n = n, got = {} }
+        edParts[key] = set
+    end
+    set.got[i] = f.b or ""
+    for k = 1, n do if not set.got[k] then return end end
+    edParts[key] = nil
+    local edits = {}
+    for k = 1, n do
+        for name, rm, add in set.got[k]:gmatch("([^:;]+):(%d+):(%d+)") do
+            name = ns.Full(name)
+            add = math.min(tonumber(add) or 0, L.max)
+            if name and (rm == "1" or add > 0) then edits[name] = { rm = rm == "1" or nil, add = add > 0 and add or nil } end
+        end
+    end
+    local old = L.edits
+    L.edits, L.editRev = edits, er
+    TellMine(L, old)
+    if L.state == "drawn" then CheckMissed(L) end
+    Changed()
+end)
+
+--- The name a player is filed under in this lottery (any spelling of it), or nil.
+local function Entrant(L, name)
+    name = name and ns.Full(name)
+    if not name then return nil end
+    for _, t in ipairs({ L.tickets, L.received, L.edits }) do
+        for n in pairs(t) do if ns.SameName(n, name) then return n end end
+    end
+    return name
+end
+
+--- Checks that I may edit the entrants now; returns the lottery (fresh) or nil.
+local function MayEdit()
+    local L = Lottery.Current()
+    if not L or L.state ~= "open" then ns.Print("There's no running lottery to change.") return nil end
+    if not ns.IsMe(L.by) then ns.Print("Only %s, who opened this lottery, can change its entrants.", ns.Short(L.by)) return nil end
+    if Lottery.drawing or Lottery.Countdown(L) then ns.Print("The draw is happening right now.") return nil end
+    return Fresh(L)
+end
+
+--- Saves an edit and tells everyone (the whole set, with the next number).
+local function SaveEdit(L, name, e)
+    L.edits[name] = (e.rm or (e.add or 0) > 0) and e or nil
+    L.editRev = (L.editRev or 0) + 1
+    SendEdits(L, nil)
+    Changed()
+end
+
+--- The creator: remove a player from the lottery (undo = true puts them back). All their tickets
+--- leave the draw (hand-added ones too) and they can't buy more; tickets can be added by hand again.
+function Lottery.Remove(name, undo)
+    local L = MayEdit()
+    if not L then return false end
+    name = Entrant(L, name)
+    if not name then ns.Print("Whose tickets?") return false end
+    local e = L.edits[name] or {}
+    if undo then
+        if not e.rm then ns.Print("%s isn't removed.", ns.Short(name)) return false end
+        SaveEdit(L, name, { add = e.add })
+        ns.Log("Lottery: %s is back in - their tickets count again.", ns.Short(name))
+        return true
+    end
+    if e.rm then ns.Print("%s is already removed.", ns.Short(name)) return false end
+    local had = Lottery.TicketsOf(L, name)
+    SaveEdit(L, name, { rm = true })
+    local got = L.received[name] or 0
+    ns.Log("Lottery: removed %s (%d ticket%s).%s", ns.Short(name), had, had == 1 and "" or "s",
+        got > 0 and (" %s has %s of their gold to mail back."):format(ns.Short(L.pot), ns.Money(got)) or "")
+    return true
+end
+
+--- The creator: add `n` tickets for a player by hand (they gave you the gold).
+function Lottery.AddByHand(name, n)
+    local L = MayEdit()
+    if not L then return false end
+    n = math.floor(tonumber(n) or 0)
+    name = Entrant(L, name)
+    if not name then ns.Print("Who for?") return false end
+    if n < 1 then ns.Print("Add at least one ticket.") return false end
+    local e = L.edits[name] or {}
+    local hand = e.add or 0
+    if Lottery.TicketsOf(L, name) + n > L.max then
+        ns.Print("%s can have at most %d tickets (they have %d).", ns.Short(name), L.max, Lottery.TicketsOf(L, name))
+        return false
+    end
+    SaveEdit(L, name, { rm = e.rm, add = hand + n })
+    ns.Log("Lottery: added %d ticket%s for %s by hand (%s - pass that gold to %s).", n, n == 1 and "" or "s",
+        ns.Short(name), ns.Money(n * L.price), ns.IsMe(L.pot) and "you hold the pot" or ns.Short(L.pot))
+    return true
+end
 
 ---------------------------------------------------------------------------
 -- Opening
@@ -1058,6 +1256,7 @@ Comm.On("LOT_SYNC", function(f, sender)
     C_Timer.After(math.random() * 2, function()
         SendClaims(L, sender)
         SendReceipts(L, sender) -- (the pot character's own, or anyone's copy, forwarded)
+        SendEdits(L, sender)
     end)
 end)
 
@@ -1258,6 +1457,9 @@ function Lottery.Buy(n)
     if not Lottery.SalesOpen(L) then ns.Print("Ticket sales have closed (1h15m before the draw).") return false end
     if ns.IsMe(L.pot) then ns.Print("You hold the pot - you can't mail tickets to yourself.") return false end
     if n < 1 then ns.Print("Buy at least one ticket.") return false end
+    if Lottery.Removed(L, ns.Me()) then
+        ns.Print("%s removed you from this lottery - you can't buy tickets.", ns.Short(L.by)) return false
+    end
     local mine = Lottery.Mine(L)
     if mine + n > L.max then ns.Print("You can have at most %d tickets (you have %d).", L.max, mine) return false end
     if not Lottery.MailOpen() then ns.Print("Open a mailbox first.") return false end
@@ -1551,6 +1753,9 @@ function Lottery.Owes(L)
     end
     if not L.refundsDone then
         for name, amount in pairs(L.missed or {}) do out.refunds[#out.refunds + 1] = { to = name, amount = amount } end
+        for _, r in ipairs(Lottery.RemovedRefunds(L)) do
+            if not (L.missed and L.missed[r.to]) then r.removed = true out.refunds[#out.refunds + 1] = r end
+        end
         table.sort(out.refunds, function(a, b) return a.to < b.to end)
     end
     return out
