@@ -615,6 +615,7 @@ Comm.On("BJD_INV", function(f, sender)
     local bet = tonumber(f.s)
     if not f.id or not bet or bet < 0 then return end
     local function no(reason) Comm.Send("BJD_NO", { id = f.id, r = reason }, sender) end
+    if Games.CrossedInvite("blackjack", f.id, sender) == "ignore" then return end
     if Games.Busy() then return no("busy") end
     if ns.db.dnd then return no("do not disturb") end
     if not ns.Guild.Allowed(sender) then return no("not in my guild") end

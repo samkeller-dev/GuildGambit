@@ -242,6 +242,7 @@ end)
 --- Current guild members' entries, richest first: { { name, ...record } }.
 function Wealth.List()
     Store(ns.Me(), Wealth.Mine())
+    if Wealth.relay then Wealth.relay.Tidy() end
     local list = {}
     for name, s in pairs(Wealth.Table()) do
         local member = ns.IsMe(name) or not ns.Guild.rosterKnown or ns.Guild.IsMember(name)

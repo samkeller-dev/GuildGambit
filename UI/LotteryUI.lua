@@ -381,10 +381,13 @@ function LUI.Build(p)
     -- buying
     view.count = Input(view, 30, "1", 3)
     view.count:SetPoint("TOPLEFT", RIGHT + 6, -196)
-    view.countLabel = Label(view, "ticket(s)", "GameFontHighlightSmall")
-    view.countLabel:SetPoint("LEFT", view.count, "RIGHT", 4, 0)
-    view.buy = Button(view, "Buy", 60, function() ns.Lottery.Buy(Num(view.count)) end)
-    view.buy:SetPoint("LEFT", view.countLabel, "RIGHT", 6, 0)
+    view.countLabel = Label(view, "", "GameFontHighlightSmall") -- (kept for the layout; the buttons say it)
+    view.countLabel:SetPoint("LEFT", view.count, "RIGHT", 0, 0)
+    view.buy = Button(view, "Buy", 46, function() ns.Lottery.Buy(Num(view.count)) end)
+    view.buy:SetPoint("LEFT", view.count, "RIGHT", 6, 0)
+    -- buys as many as the limit still allows
+    view.buyMax = Button(view, "Max", 66, function() ns.Lottery.BuyMax() end)
+    view.buyMax:SetPoint("LEFT", view.buy, "RIGHT", 4, 0)
     view.hint = Label(view, "", "GameFontDisableSmall")
     view.hint:SetPoint("TOPLEFT", RIGHT, -222)
     view.hint:SetWidth(152)
@@ -483,7 +486,7 @@ function LUI.Refresh()
         view.draw:SetText("") view.holder:SetText("") view.mine:SetText("") view.checked:SetText("")
         for _, r in ipairs(view.rows) do r:Hide() end
         view.empty:Show() view.more:SetText("")
-        view.count:Hide() view.countLabel:Hide() view.buy:Hide() view.hint:SetText("")
+        view.count:Hide() view.countLabel:Hide() view.buy:Hide() view.buyMax:Hide() view.hint:SetText("")
         return
     end
     local n, pot = Lot.Totals(L)
@@ -542,10 +545,12 @@ function LUI.Refresh()
     view.count:SetShown(selling)
     view.countLabel:SetShown(selling)
     view.buy:SetShown(selling)
+    view.buyMax:SetShown(selling)
     local hint = ""
     if selling then
         local canBuy = Lot.MailOpen() and not Lot.Busy() and mine < L.max
-        if canBuy then view.buy:Enable() else view.buy:Disable() end
+        if canBuy then view.buy:Enable() view.buyMax:Enable() else view.buy:Disable() view.buyMax:Disable() end
+        if canBuy then view.buyMax:SetText("Max (" .. (L.max - mine) .. ")") else view.buyMax:SetText("Max") end
         if mine >= L.max then hint = "You have the most tickets allowed."
         elseif Lot.Busy() then hint = "Sending..."
         elseif not Lot.MailOpen() then hint = "Open a mailbox to buy - the gold is mailed to " .. ns.Short(L.pot) .. "."
@@ -572,6 +577,10 @@ function LUI.Refresh()
         end
         for _, r in ipairs(Lot.RemovedRefunds(L)) do
             lines[#lines + 1] = ("Removed: %s - %s mails back %s"):format(ns.Short(r.to), ns.Short(L.pot), ns.Money(r.amount))
+        end
+        for who, gold in pairs(L.unassigned or {}) do
+            lines[#lines + 1] = ("|cffff8040%s of ticket gold from \"%s\" matches no one's tickets|r - click the right player to confirm it."):format(
+                ns.Money(gold), who)
         end
         if #lines > 0 then hint = (hint ~= "" and (hint .. "\n") or "") .. table.concat(lines, "\n") end
     end
@@ -856,13 +865,53 @@ local function BuildEdit()
     f.title:SetPoint("TOP", 0, -18)
     f.title:SetWidth(210)
     f.title:SetWordWrap(false)
-    -- (only for "Add tickets by hand": the player's name, typed)
+    -- (only for "Add tickets by hand": the player, picked from the guild roster)
+    f.chosen, f.nameOffset = false, 0
     f.nameL = Label(f, "Player:", "GameFontHighlightSmall")
     f.nameL:SetPoint("TOPLEFT", 20, -46)
-    f.name = Input(f, 150, "", 40)
-    f.name:SetNumeric(false) -- (a name, not a number)
-    f.name:SetPoint("LEFT", f.nameL, "RIGHT", 10, 0)
-    f.name:SetScript("OnTextChanged", function() LUI.RefreshEdit() end)
+    f.namePick = Button(f, "Choose a player" .. ARROW, 160, function()
+        if f.nameList:IsShown() then f.nameList:Hide() return end
+        f.nameOffset = 0
+        LUI.FillNameList()
+        f.nameList:Show()
+    end)
+    f.namePick:SetPoint("LEFT", f.nameL, "RIGHT", 8, 0)
+    local list = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    list:SetPoint("TOPLEFT", f.namePick, "BOTTOMLEFT", 0, -2)
+    list:SetSize(220, PICK_ROWS * PICK_ROW_H + 12)
+    list:SetFrameStrata("FULLSCREEN_DIALOG")
+    list:SetBackdrop({
+        bgFile = Art.GAME.dialogBg, edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 32, edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    list:SetBackdropBorderColor(0.9, 0.72, 0.3, 1)
+    list:EnableMouse(true)
+    list:EnableMouseWheel(true)
+    list:SetScript("OnMouseWheel", function(_, delta)
+        f.nameOffset = (f.nameOffset or 0) - delta
+        LUI.FillNameList()
+    end)
+    list:Hide()
+    list.rows = {}
+    for i = 1, PICK_ROWS do
+        local row = CreateFrame("Button", nil, list)
+        row:SetSize(208, PICK_ROW_H)
+        row:SetPoint("TOPLEFT", 6, -6 - (i - 1) * PICK_ROW_H)
+        row:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight")
+        row.text = Label(row, "", "GameFontHighlight")
+        row.text:SetPoint("LEFT", 4, 0)
+        row.value = false
+        row:SetScript("OnClick", function(self)
+            if self.value then
+                f.chosen = self.value
+                f.namePick:SetText(ns.Short(self.value) .. ARROW)
+                LUI.RefreshEdit()
+            end
+            list:Hide()
+        end)
+        list.rows[i] = row
+    end
+    f.nameList = list
     f.status = Label(f, "", "GameFontHighlightSmall")
     f.status:SetWidth(210)
     -- (only for a player clicked on the list)
@@ -887,7 +936,8 @@ end
 --- Lays the editor out for a player picked from the list (pick) or a typed name.
 local function EditLayout(pick)
     edit.nameL:SetShown(not pick)
-    edit.name:SetShown(not pick)
+    edit.namePick:SetShown(not pick)
+    edit.nameList:Hide()
     edit.status:ClearAllPoints()
     edit.status:SetPoint("TOPLEFT", 20, pick and -44 or -70)
     edit.remove:SetShown(pick and true or false)
@@ -901,18 +951,14 @@ function LUI.RefreshEdit()
     local Lot = ns.Lottery
     local L = Lot.Current()
     if not L or L.state ~= "open" or not ns.IsMe(L.by) then edit:Hide() return end
-    local key = edit.pick
-    if not key then
-        local typed = (edit.name:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
-        if typed ~= "" then
-            key = ns.Full(typed)
-            for _, e in ipairs(Lot.Players(L)) do if ns.SameName(e.name, typed) then key = e.name end end
-        end
+    local key = edit.pick or edit.chosen
+    if key then
+        for _, e in ipairs(Lot.Players(L)) do if ns.SameName(e.name, key) then key = e.name end end
     end
     edit.key = key or false
     edit.title:SetText(edit.pick and ns.Short(edit.pick) or "Add tickets by hand")
     if not key then
-        edit.status:SetText("|cff888888Type the player's name.|r")
+        edit.status:SetText("|cff888888Choose the player.|r")
         edit.addBtn:Disable()
         return
     end
@@ -925,8 +971,8 @@ function LUI.RefreshEdit()
     if n < L.max then edit.addBtn:Enable() else edit.addBtn:Disable() end
 end
 
---- The creator: open the editor for `name` (a player clicked on the list), or with nil to type a
---- name (a last-minute buyer).
+--- The creator: open the editor for `name` (a player clicked on the list), or with nil to pick a
+--- player from the guild roster (a last-minute buyer).
 function LUI.ShowEdit(name)
     local L = ns.Lottery.Current()
     if not L or L.state ~= "open" or not ns.IsMe(L.by) then return end
@@ -937,9 +983,27 @@ function LUI.ShowEdit(name)
     EditLayout(name ~= nil)
     edit.count:SetText("1")
     edit:Show()
-    edit.name:SetText("")
-    if name then edit.name:ClearFocus() else edit.name:SetFocus() end
+    edit.chosen = false
+    edit.namePick:SetText("Choose a player" .. ARROW)
     LUI.RefreshEdit()
+end
+
+--- The roster picker's rows (online players first), scrollable.
+function LUI.FillNameList()
+    local names = ns.Lottery.GuildNames()
+    local list = edit.nameList
+    local maxOff = math.max(0, #names - PICK_ROWS)
+    edit.nameOffset = math.min(math.max(edit.nameOffset or 0, 0), maxOff)
+    for i, row in ipairs(list.rows) do
+        local name = names[edit.nameOffset + i]
+        row.value = name or false
+        row:SetShown(name ~= nil)
+        if name then
+            local online = ns.IsMe(name) or ns.Guild.IsOnline(name)
+            row.text:SetText(ns.Short(name) .. (online and "" or "  |cff888888(offline)|r"))
+        end
+    end
+    list:SetHeight(math.max(1, math.min(#names, PICK_ROWS)) * PICK_ROW_H + 12)
 end
 
 function LUI.Edit() return edit end

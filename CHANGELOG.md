@@ -5,6 +5,34 @@ Newest first. Versioning rules: see VERSIONING.md. Add new changes under "Unrele
 
 ## Unreleased
 
+## 2.10.0 - 2026-12-13
+
+An audit of the whole addon after reports of duplicate leaderboard rows and lost group deathrolls. Every fix below comes with a test that failed before it.
+
+- **Duplicate leaderboard and wealth rows are gone, on every board.** On Forever the game gives an addon only the first word of a two-word name ("Eoka" for "Eoka Pistol") until the server tells it the rest. Rows saved under the short name were passed round the guild for good (alts on the same account didn't see them as their own). Every addon now reads a short name as the one guildie whose name starts with it, merges rows already filed under it into the real one and drops them when passed on by an older addon. Two guildies sharing a first word are never merged. Each player's board is cleaned up once they update.
+- **Your full name sticks.** The addon learns it from the guild roster right away, remembers it between logins (it was overwritten after a session where the server didn't answer) and asks the server again if the first answer was lost. A guildie whose whole name is your first word is no longer mistaken for you.
+- **Group deathroll:**
+  - Leaving the lobby no longer charges you the wager when your "left" message was lost.
+  - A player caught up mid-turn gets the real time left, not a fresh 1:30 followed by an early kick.
+  - In the final, a roll made in time beats the time-out (as it already did with 3 or more players).
+  - A 1 rolled just as the time-out fires restarts the next player from the top.
+  - Players whose addon hadn't learned their full name are no longer dropped at the start, after a /reload, or as host (lost wins and reminders).
+- **Deathroll and coinflip:** someone else's /roll landing at the same moment no longer confuses your addon about who you are; a coinflip could pay the wrong side; a single lost roll message between ungrouped players no longer stalls the game; two reload recoveries fixed; Rematch shows on both sides, and both clicking Rematch at once no longer cancels both. An opponent's addon can no longer write an arbitrary amount onto your ledger.
+- **Ledgers that don't match are found.** Bugs in older versions could leave a game or payment on one player's ledger only, and nothing compared the two. When you and a guildie (on 2.10.0 or later) are both online and nothing between you is still on its way, your addons now compare what each says is owed. If they differ, both of you get a line in chat with both figures, followed by the entries that differ - e.g. "deathroll, 3 Dec, you lost 10g: counts on your ledger, not Bob's", a game the two ledgers record with different results, or a payment only one side has (`/gg fix <player>` lists them all). The addon doesn't pick a side: a missed result and a one-sided /gg undo leave exactly the same data behind, so only the two of you can tell. `/gg fix <player> mine` or `/gg fix <player> theirs` asks them to agree on one; only when they say yes do both ledgers change, to exactly that figure (games played since the question stay on both). The leaderboard isn't changed by a fix.
+- **Ledger:**
+  - Pay debts never mails the same debt twice: a mail whose "sent" came late, after the mailbox was closed, or not at all (a /reload) counts as soon as its gold has left your bags. Gold coming in at the same moment (an auction sale) no longer makes a sent payment look unsent.
+  - `/gg undo` of a game that evened out an older debt or a payment brings that debt or payment back on both ledgers.
+  - Season resets and clears use the server's clock, so a PC clock that's off no longer wipes a game played after the reset on one side only. A payment made after a reset you heard of late counts on both sides.
+  - A clear agreed to late covers what was owed when it was asked, on both ledgers.
+  - A payment confirmation can't be matched to another player's request.
+- **Lottery:**
+  - A ticket mail from a short name no longer counts as a second entrant; two players sharing a first word get their own tickets.
+  - Gold over the ticket limit, and gold a removed player gave you for hand-added tickets, shows as owed back.
+  - Edits arriving after the draw are ignored; the creator's later edits are kept after a reload.
+  - A mailbox with more than 50 mails is no longer taken as fully checked: you're told to take mail out first.
+- **Lottery: Max button.** Next to Buy, it buys as many tickets as you have left under the limit (it shows how many). Also `/gg lottery buy max`.
+- **Lottery: adding tickets by hand uses a drop-down.** "Add tickets by hand" now picks the player from the guild roster (online players first), like the pot picker, instead of a typed name.
+
 ## 2.9.0 - 2026-12-12
 
 - **Lottery: the creator can change the entrants.** Click a name on the lottery page to remove that player or add tickets for them by hand; "Add tickets by hand" also takes a name, for a last-minute buyer who gives you the gold. Works until the draw starts. Also `/gg lottery remove|restore <name>` and `/gg lottery add <n> <name>`.

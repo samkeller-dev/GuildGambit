@@ -44,6 +44,40 @@ function Games.Busy()
     return Games.Mine() ~= nil or Games.recovering == true
 end
 
+--- Two invites crossing: we invited `sender` to this kind of game just as they invited us (both
+--- clicked Rematch at once). Each used to turn the other down as "busy". Now the invite with
+--- the lower id stands: "take" - ours is dropped, answer theirs; "ignore" - theirs is dropped
+--- (their addon drops it too); nil - nothing crossed.
+function Games.CrossedInvite(kind, id, sender)
+    local mine = Games.Mine()
+    if not mine or mine.state ~= "invite" or mine.kind ~= kind or mine.practice or not id
+        or not ns.SameName(mine.opponent or "", sender) or not ns.IsMe(mine.a or "") then
+        return nil
+    end
+    if tostring(id) < tostring(mine.id) then
+        Games.Remove(mine)
+        Games.Unnote(mine.id)
+        return "take"
+    end
+    return "ignore"
+end
+
+--- A game that ended on the other player's addon while ours missed the end: kept as the last
+--- game (Rematch / Double or nothing), with the run total, as if it had finished here.
+function Games.EndedElsewhere(game, net, outcome)
+    local tag = game.rematch or Games.invites[game.id]
+    Games.invites[game.id] = nil
+    local prev = Games.last
+    if tag == "d" and prev and prev ~= game and prev.finished and prev.runNet and prev.kind == game.kind
+        and ns.SameName(prev.opponent or "", game.opponent or "") then
+        game.runNet = prev.runNet + net
+    else
+        game.runNet = net
+    end
+    game.finished, game.net, game.outcome = true, net, outcome
+    if not game.asHouse and not game.practice then Games.last = game end
+end
+
 --- Why we can't start a game right now.
 function Games.BusyText()
     if not Games.Mine() and Games.recovering then
@@ -313,10 +347,14 @@ ns.Comm.On("GG_DONE", function(f, sender)
     local rec = Games.recovery[kind]
     if rec and rec.done then return rec.done(f, sender) end
     if not ONE_V_ONE[kind] then return end
+    if not ns.Guild.Allowed(sender) then return end
     local game = Games.Get(f.id)
     local ours = game and game.kind == kind and ns.SameName(game.opponent or "", sender)
-    if not (Games.recovering or ours) then return end
     if game and not ours then return end
+    -- only for a game we agreed to: one we're in, or one noted when it started (saved, so it's
+    -- still there after a reload)
+    local note = Games.Noted(f.id, kind)
+    if not (ours or note) then return end
     if f.x then
         if game then Games.Remove(game) end
         ns.Log("Your %s with %s was cancelled because of the reload - nothing recorded.", ONE_V_ONE[kind]:lower(),
@@ -325,9 +363,16 @@ ns.Comm.On("GG_DONE", function(f, sender)
     end
     local net, outcome, wager = tonumber(f.net), tonumber(f.o), tonumber(f.w) or 0
     if not net or not outcome or math.abs(net) > 2 * ns.MAX_BET_GOLD * ns.COPPER_PER_GOLD then return end
-    if game then Games.Remove(game) end
+    -- the stake we agreed to bounds what they can tell us (blackjack: each side may double)
+    local stake = game and (game.stake or game.bet) or (note and note.s) or 0
+    if math.abs(net) > stake * (kind == "blackjack" and 4 or 1) then return end
     -- their result, from our side
     net, outcome = -net, -outcome
+    if game then
+        Games.EndedElsewhere(game, net, outcome)
+        Games.Remove(game)
+    end
+    Games.Unnote(f.id)
     local _, new = ns.Ledger.Record({ id = f.id, game = kind, opponent = sender, net = net, result = outcome,
         wager = wager, verified = f.v ~= "0" })
     if not new then return end
@@ -531,7 +576,10 @@ local function TakeOneVOne(f, sender)
     -- the stake we agreed to bounds what they can tell us (blackjack: each side may double)
     local stake = game and (game.stake or game.bet) or (note and note.s) or 0
     if math.abs(net) > stake * (kind == "blackjack" and 4 or 1) then return "u" end
-    if game then Games.Remove(game) end
+    if game then
+        Games.EndedElsewhere(game, net, outcome)
+        Games.Remove(game)
+    end
     -- (on their addon's word, not from rolls we saw: marked unverified, like a relayed roll)
     local _, new = ns.Ledger.Record({ id = f.id, game = kind, opponent = sender, net = net, result = outcome,
         wager = wager, verified = false })

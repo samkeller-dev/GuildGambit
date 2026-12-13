@@ -94,7 +94,13 @@ local function satisfy(w, value, verified)
     remove(w)
     if verified and w.relayTo and ns.IsMe(w.player) then
         for _, target in ipairs(w.relayTo) do
-            ns.Comm.Send("ROLL", { k = w.key, v = value, a = w.min, b = w.max }, target)
+            local relay = { k = w.key, v = value, a = w.min, b = w.max }
+            ns.Comm.Send("ROLL", relay, target)
+            -- a lost relay used to leave an opponent who can't see our rolls waiting forever:
+            -- send it again a few times (a copy they already have changes nothing)
+            for _, after in ipairs(Rolls.RELAY_AGAIN) do
+                C_Timer.After(after, function() ns.Comm.Send("ROLL", relay, target) end)
+            end
             -- outside our group they can't see our /roll: tell them in a normal whisper too
             if ns.db.whisperRolls and not ns.InGroupWith(target) then
                 ns.Whisper(target, ("[GuildGambit] I rolled %d (%d-%d)"):format(value, w.min, w.max))
@@ -103,6 +109,8 @@ local function satisfy(w, value, verified)
     end
     w.onRoll(value, verified)
 end
+
+Rolls.RELAY_AGAIN = { 8, 20, 45 } -- seconds after a roll: its relay is sent again
 
 --- Feed a system chat message (CHAT_MSG_SYSTEM).
 function Rolls.OnSystemMessage(msg)
@@ -116,7 +124,9 @@ function Rolls.OnSystemMessage(msg)
     local asked = Rolls.lastAsk
     if asked and asked.lo == lo and asked.hi == hi and GetTime() - asked.t < Rolls.SELF_WINDOW then
         Rolls.lastAsk = nil
-        if not ns.IsMe(who) and not ns.Games.IsParticipant(who) then
+        -- (only while the server's spelling is still unknown, and only a name that starts with
+        -- the one the game gave us: someone else's roll in the same range must never make us them)
+        if not ns.serverName and not ns.IsMe(who) and not ns.Games.IsParticipant(who) and ns.MayBeMe(who) then
             ns.AddMyName(who, true)
         end
     end

@@ -127,6 +127,7 @@ Comm.On("DR_INV", function(f, sender)
     local stake, start = tonumber(f.s), tonumber(f.n)
     if not f.id or not stake or stake < 0 or not start or start < 2 or start > DR.MAX_START then return end
     local function no(reason) Comm.Send("DR_NO", { id = f.id, r = reason }, sender) end
+    if Games.CrossedInvite("deathroll", f.id, sender) == "ignore" then return end
     if Games.Busy() then return no("busy") end
     if ns.db.dnd then return no("do not disturb") end
     if not ns.Guild.Allowed(sender) then return no("not in my guild") end
@@ -283,7 +284,9 @@ end
 
 --- The side a player is on in this game.
 function CF.SideOf(game, who)
-    return ns.SameName(who, game.a) and game.call or OtherSide(game.call)
+    -- (game.a may be our own name in an older spelling, from before the server's was learned)
+    local isA = ns.SameName(who, game.a) or (ns.IsMe(who) and ns.IsMe(game.a))
+    return isA and game.call or OtherSide(game.call)
 end
 
 function CF.Label(c)
@@ -448,6 +451,7 @@ Comm.On("CF_INV", function(f, sender)
     local bet = tonumber(f.s)
     if not f.id or not bet or bet < 0 or not CF.SIDES[f.c or ""] then return end
     local function no(reason) Comm.Send("CF_NO", { id = f.id, r = reason }, sender) end
+    if Games.CrossedInvite("coinflip", f.id, sender) == "ignore" then return end
     if Games.Busy() then return no("busy") end
     if ns.db.dnd then return no("do not disturb") end
     if not ns.Guild.Allowed(sender) then return no("not in my guild") end
@@ -559,12 +563,22 @@ GDR.START_RESEND = 3   -- the host repeats "started" a couple of times in case o
 GDR.SYNC_WAIT = 4       -- seconds before trusting someone else's view of the game over ours
 GDR.STALE = 300         -- nothing happening for this long: our addon has lost the game, drop it
 GDR.REMIND_MIN = 20     -- a turn at least this long gets a reminder to the roller's addon halfway through
+-- a time-out that would end the game waits this long for a roll that raced it: the roll's
+-- relay (Rolls.RELAY_WAIT) or the roller's turn state (SYNC_WAIT), and a little
+GDR.END_WAIT = Rolls.RELAY_WAIT + GDR.SYNC_WAIT + 0.5
 
 local GroupTurn
 
+--- A name as we send it: our own as we know it now - a host that listed itself by UnitName
+--- ("Eoka") and learned the server's spelling later must not send the short one (others may
+--- not be able to resolve it).
+local function Wire(n)
+    return ns.IsMe(n) and ns.Me() or ns.Full(n)
+end
+
 local function Names(list)
     local out = {}
-    for _, n in ipairs(list) do out[#out + 1] = ns.Full(n) end
+    for _, n in ipairs(list) do out[#out + 1] = Wire(n) end
     return table.concat(out, ",")
 end
 
@@ -607,9 +621,25 @@ end
 
 --- Tells the room where the game stands after a turn change, so an addon that missed a roll
 --- (or a kick) catches up instead of waiting forever for a roll that already happened.
-local function SyncState(game)
+--- Seconds the current roller has left on our clock (sent with the turn state, so an addon
+--- catching up keeps the judge's clock instead of starting a fresh turn).
+local function TimeLeft(game)
+    return math.max(0, math.floor((game.turnEnds or GetTime()) - GetTime()))
+end
+
+--- Players the host took off the list (they'd left in the lobby; see GDR_LEAVE), sent with the
+--- turn state and the end so an addon that missed it doesn't book them.
+local function GoneText(game)
+    return game.gone and #game.gone > 0 and Names(game.gone) or nil
+end
+
+--- clock: send our time left too - only right after the turn changed on our addon (a roll or a
+--- kick), when our clock is the one the judges run. A correction later in the turn goes without
+--- it: an addon that never had this step (its judge included) starts it fresh, together.
+local function SyncState(game, clock)
     if game.state ~= "play" then return end
-    SendAll(game, "GDR_TURN", { id = game.id, k = game.n, i = game.turnIdx, m = game.max, a = Names(game.alive) })
+    SendAll(game, "GDR_TURN", { id = game.id, k = game.n, i = game.turnIdx, m = game.max, a = Names(game.alive),
+        t = clock and TimeLeft(game) or nil, x = game.byKick and 1 or nil, g = GoneText(game) })
 end
 
 local function UpdateLobbyStatus(game)
@@ -715,7 +745,7 @@ local function Finish(game, winner)
         return
     end
     -- tell the room, so anyone whose addon missed a roll still records the same result
-    SendAll(game, "GDR_END", { id = game.id, w = ns.Full(winner) })
+    SendAll(game, "GDR_END", { id = game.id, w = Wire(winner), k = game.n, g = GoneText(game) })
     Rolls.UnwatchPrefix(game.id .. ":")
     game.state, game.winner, game.turn = "done", winner, nil
     ns.UI.SetRollPrompt(nil)
@@ -785,10 +815,52 @@ local function KnockOut(game, who, why, reset)
         if idx > #game.alive then idx = 1 end
         game.turnIdx = idx
         if reset then game.max = game.start end
+        -- this step came from a time-out or forfeit, not a roll: a view where the roll made it
+        -- (one that raced the kick) wins over ours at the same step (see TakeTurnState)
+        game.byKick = not reset or nil
         GroupTurn(game)
     else
         if idx < game.turnIdx then game.turnIdx = game.turnIdx - 1 end
         ns.UI.Refresh()
+    end
+end
+
+--- Takes a player off the room as if they had never joined: they left in the lobby, but their
+--- "left" was lost and the game started with them (see GDR_LEAVE). Not a forfeit - nothing is
+--- owed. Returns true if they were in the room.
+local function DropNeverJoined(game, who)
+    local p = IndexOf(game.players, who)
+    if not p or ns.IsMe(who) then return false end
+    local name = game.players[p]
+    table.remove(game.players, p)
+    game.gone = game.gone or {}
+    if not IndexOf(game.gone, name) then game.gone[#game.gone + 1] = name end
+    local o = IndexOf(game.out, name)
+    if o then table.remove(game.out, o) end
+    ns.Log("%s had left before the start - not in the game, owes nothing.", ns.Short(name))
+    local idx = game.state == "play" and IndexOf(game.alive or {}, name)
+    if not idx then ns.UI.Refresh() return true end
+    local wasTurn = idx == game.turnIdx
+    table.remove(game.alive, idx)
+    if #game.alive <= 1 then Finish(game, game.alive[1]) return true end
+    if wasTurn then
+        Rolls.Unwatch(game.id .. ":" .. game.n)
+        if idx > #game.alive then idx = 1 end
+        game.turnIdx = idx
+        GroupTurn(game)
+    else
+        if idx < game.turnIdx then game.turnIdx = game.turnIdx - 1 end
+        ns.UI.Refresh()
+    end
+    return true
+end
+
+--- The host's list of players who never joined (g), passed on by any addon: take it too.
+local function ApplyGone(game, text)
+    if not text then return end
+    for _, n in ipairs(ParseNames(text)) do
+        if Games.Get(game.id) ~= game then return end
+        DropNeverJoined(game, n)
     end
 end
 
@@ -798,17 +870,20 @@ local function OnGroupRoll(game, roller, v, verified)
     ns.Sound("roll")
     game.history[#game.history + 1] = ("%s %d"):format(ns.IsMe(roller) and "You" or ns.Short(roller), v)
     game.lastRoll = { who = roller, value = v, max = game.max, seq = #game.history }
+    game.rolledBy = game.rolledBy or {}
+    game.rolledBy[#game.rolledBy + 1] = roller
     if v == 1 then
         return KnockOut(game, roller, ("rolled a 1 (1-%d)"):format(game.max), true)
     end
     game.max = v
     game.turnIdx = game.turnIdx % #game.alive + 1
+    game.byKick = nil
     GroupTurn(game)
 end
 
 --- Our own roll was counted: tell the room the new state (the roller's addon always saw it).
 local function AfterMyRoll(game)
-    if Games.Get(game.id) == game then SyncState(game) end
+    if Games.Get(game.id) == game then SyncState(game, true) end
 end
 
 local function Clock(secs)
@@ -891,16 +966,30 @@ function GroupTurn(game, left)
         C_Timer.After(left / 2, function()
             if Games.Get(game.id) ~= game or game.n ~= step or game.state ~= "play" then return end
             Comm.Send("GDR_TURN", { id = game.id, k = game.n, i = game.turnIdx, m = game.max,
-                a = Names(game.alive), r = 1 }, roller)
+                a = Names(game.alive), r = 1, t = TimeLeft(game), x = game.byKick and 1 or nil,
+                g = GoneText(game) }, roller)
         end)
+    end
+    local function Current() return Games.Get(game.id) == game and game.n == step and game.state == "play" end
+    local function Kick()
+        if not Current() then return end
+        SendAll(game, "GDR_KICK", { id = game.id, w = ns.Full(roller), k = step })
+        KnockOut(game, roller, "took too long to roll", false)
+        if Games.Get(game.id) == game then SyncState(game, true) end
     end
     for j, judge in ipairs(judges) do
         if ns.IsMe(judge) then
             C_Timer.After(left + GDR.KICK_GRACE + (j - 1) * GDR.JUDGE_BACKUP, function()
-                if Games.Get(game.id) ~= game or game.n ~= step or game.state ~= "play" then return end
-                SendAll(game, "GDR_KICK", { id = game.id, w = ns.Full(roller), k = step })
-                KnockOut(game, roller, "took too long to roll", false)
-                if Games.Get(game.id) == game then SyncState(game) end
+                if not Current() then return end
+                if #game.alive <= 2 then
+                    -- the kick would end the game, and an end can't be taken back the way a
+                    -- turn state can (with 3+ players a roll that raced the kick still wins by
+                    -- its turn state): give such a roll time to arrive - as a relay, or as the
+                    -- roller's turn state - and kick only if it doesn't (the step moves on)
+                    C_Timer.After(GDR.END_WAIT, Kick)
+                    return
+                end
+                Kick()
             end)
         end
     end
@@ -1020,8 +1109,9 @@ Comm.On("GDR_START", function(f, sender)
     local game = MyRoom(f.id, sender)
     if not game and f.id and not Games.Get(f.id) and not Games.Noted(f.id, "groupdr")
         and not ns.Ledger.HasGameId(f.id) then
-        -- a room we aren't in (our "left" never reached the host): say so again
-        Comm.Send("GDR_LEAVE", { id = f.id }, sender)
+        -- a room we aren't in (our "left" never reached the host): say so again - as a lobby
+        -- leave (l), so the host takes us off the list instead of booking a forfeit
+        Comm.Send("GDR_LEAVE", { id = f.id, l = 1 }, sender)
         return
     end
     if not game or game.state ~= "lobby" or IsHost(game) then return end
@@ -1054,6 +1144,16 @@ Comm.On("GDR_LEAVE", function(f, sender)
             UpdateLobbyStatus(game)
         end
     elseif game.state == "play" then
+        if f.l then
+            -- they left in the lobby and our start reached them after: the host alone decides
+            -- (and tells the room, see GoneText) - never in it if they haven't rolled, as far as
+            -- we know (after a reload we can't tell: a forfeit, as an older addon would book it)
+            if not IsHost(game) or not IndexOf(game.players, sender) then return end
+            if not game.rollsUnknown and not IndexOf(game.rolledBy or {}, sender) then
+                if DropNeverJoined(game, sender) and Games.Get(game.id) == game then SyncState(game) end
+                return
+            end
+        end
         KnockOut(game, sender, "forfeited", false)
     end
 end)
@@ -1083,13 +1183,23 @@ local function RemindLost(f, sender)
         ns.Short(sender), m, m)
 end
 
-local function TakeTurnState(f, sender, reminder)
+--- The sender's time left on the turn (t), less the time its message waited here; nil if not sent.
+local function SentLeft(f, arrived)
+    local left = tonumber(f.t)
+    if left then left = math.max(0, left - (GetTime() - (arrived or GetTime()))) end
+    return left
+end
+
+--- arrived: when the message came in (it may be looked at a few seconds later)
+local function TakeTurnState(f, sender, reminder, arrived)
     local game = MyRoom(f.id)
     if not game then
         if reminder then RemindLost(f, sender) end
         return
     end
     if game.state ~= "play" or not IndexOf(game.players, sender) then return end
+    ApplyGone(game, f.g)
+    if Games.Get(game.id) ~= game or game.state ~= "play" then return end
     local k, i, m = tonumber(f.k), tonumber(f.i), tonumber(f.m)
     local alive = ParseNames(f.a)
     if not k or not i or not m or #alive < 2 or i < 1 or i > #alive or m < 2 or m > game.start then return end
@@ -1101,16 +1211,27 @@ local function TakeTurnState(f, sender, reminder)
     end
     local same = k == game.n and game.max == m and #alive == #(game.alive or {})
         and ns.SameName(game.alive[game.turnIdx] or "", alive[i])
-    if same then return end
+    if same then
+        -- the same turn, but we may have started it late (a roll relay that came in on a resend):
+        -- the sender's clock is shorter, so the judge kicks sooner than ours shows - take it
+        local left = SentLeft(f, arrived)
+        if left and GetTime() + left < (game.turnEnds or 0) - 1 then game.turnEnds = GetTime() + left end
+        return
+    end
     if k == game.n then
         -- Two addons left the last step differently (a roll that came in just as its roller was
         -- timed out, say). Taking "whichever view arrived last" left different addons on
-        -- different views, so one rule decides it the same way everywhere: the smaller range
-        -- wins (a roll happened); at the same range, fewer players left (someone forfeited and
-        -- we missed it); and then the turn's name in alphabetical order.
+        -- different views, so one rule decides it the same way everywhere: a view made by a
+        -- roll wins over one made by a kick (x; a 1 resets the range, so the smaller range
+        -- alone can't tell); then the smaller range wins (a roll happened); at the same range,
+        -- fewer players left (someone forfeited and we missed it); and then the turn's name in
+        -- alphabetical order.
         local mineAlive = #(game.alive or {})
+        local theirsByKick = f.x ~= nil and f.x ~= "0"
         local better
-        if m ~= game.max then
+        if theirsByKick ~= (game.byKick == true) then
+            better = game.byKick == true
+        elseif m ~= game.max then
             better = m < game.max
         elseif #alive ~= mineAlive then
             better = #alive < mineAlive
@@ -1134,27 +1255,40 @@ local function TakeTurnState(f, sender, reminder)
         if not IndexOf(alive, n) and not IndexOf(game.out, n) then game.out[#game.out + 1] = n end
     end
     game.alive, game.turnIdx, game.max, game.n = alive, i, m, k - 1
+    game.byKick = (f.x ~= nil and f.x ~= "0") or nil
     if not IndexOf(alive, ns.Me()) and not game.iAmOut then
         game.iAmOut = true
         ns.UI.SetRollPrompt(nil)
     end
     ns.Log("Your addon missed part of the group deathroll - caught up from %s.", ns.Short(sender))
-    GroupTurn(game)
+    GroupTurn(game, SentLeft(f, arrived)) -- (an older addon sends no clock: a full turn)
 end
 
 Comm.On("GDR_TURN", function(f, sender)
     -- a reminder isn't about a roll that just happened: nothing to wait for
     if f.r then return TakeTurnState(f, sender, true) end
     -- (give the roll itself a moment to arrive the normal way first)
-    C_Timer.After(GDR.SYNC_WAIT, function() TakeTurnState(f, sender) end)
+    local arrived = GetTime()
+    C_Timer.After(GDR.SYNC_WAIT, function() TakeTurnState(f, sender, false, arrived) end)
 end)
 
 Comm.On("GDR_END", function(f, sender)
     local game = MyRoom(f.id)
     if not game or (game.state ~= "play" and game.state ~= "lobby") or not IndexOf(game.players, sender) then return end
+    if game.state == "play" then
+        ApplyGone(game, f.g)
+        if Games.Get(game.id) ~= game then return end -- (that ended it on ours)
+    end
     local i = IndexOf(game.players, f.w)
     if not i then return end
     local winner = game.players[i]
+    local k = tonumber(f.k)
+    if k and game.state == "play" and k < game.n then
+        -- ours is a step further (a roll their addon never saw): tell the room. Their end is
+        -- on their ledger already and can't be taken back, so we still take it - every addon
+        -- ending with the same result matters more than which view was right.
+        SyncState(game)
+    end
     ns.Log("%s's addon saw the end of the group deathroll first - catching up.", ns.Short(sender))
     game.alive = { winner }
     Finish(game, winner)
@@ -1207,6 +1341,8 @@ local function ResumeGroup(game, k, alive, i, m, left)
     Rolls.UnwatchPrefix(game.id .. ":")
     game.state = "play"
     game.alive, game.turnIdx, game.max, game.n = alive, i, m, k - 1
+    game.byKick = nil
+    if k > 1 then game.rollsUnknown = true end -- (who rolled before we got here: see GDR_LEAVE)
     game.out = {}
     for _, n in ipairs(game.players) do
         if not IndexOf(alive, n) then game.out[#game.out + 1] = n end
@@ -1234,7 +1370,7 @@ GDR.recovery = {
         local fields = {
             id = game.id, g = "groupdr", st = "play", s = game.bet, n = game.start, k = game.n,
             i = game.turnIdx, m = game.max, a = table.concat(alive, "."),
-            t = math.max(0, math.floor((game.turnEnds or GetTime()) - GetTime())),
+            t = TimeLeft(game),
             v = game.verified ~= false and 1 or 0,
         }
         local lr = game.lastRoll

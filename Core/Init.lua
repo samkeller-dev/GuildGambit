@@ -6,7 +6,7 @@ ns.version = (GetMeta and GetMeta(ADDON_NAME, "Version")) or "dev"
 
 -- One short line about this version, sent with our hello so guildies on an older version see
 -- why to update. Rewrite it for every release (see VERSIONING.md); keep it under ~100 characters.
-ns.WHATS_NEW = "Lottery: the creator can remove entrants and add tickets sold by hand. Full changelog on CurseForge."
+ns.WHATS_NEW = "Fixes duplicate leaderboard rows and lost group deathrolls; ledgers that don't match are found (/gg fix). Full changelog on CurseForge."
 -- true to add a separate "see the full changelog on CurseForge" line (not needed when WHATS_NEW says so)
 ns.WHATS_NEW_BIG = false
 
@@ -102,6 +102,10 @@ function ns.Full(name)
             if peer:lower() == key then return peer end
         end
     end
+    -- just the first word of a guildie's name (how UnitName gives names with spaces): that
+    -- guildie, if exactly one has a name starting with it
+    local whole = ns.Guild and ns.Guild.byFirst and ns.Guild.byFirst[key]
+    if whole then return whole end
     return base
 end
 
@@ -135,6 +139,7 @@ function ns.AddMyName(name, fromServer)
     local key = b:lower()
     local new = not ns.myNames[key]
     ns.myNames[key] = b
+    if fromServer then ns.serverName = true end
     if fromServer and ns.me ~= b then
         if ns.me and ns.Debug then ns.Debug("learned our server name: %s (was %s)", b, ns.me) end
         ns.me = b
@@ -155,10 +160,27 @@ function ns.Me()
     return ns.me
 end
 
+--- True if `name` could be how the server spells us: our UnitName, or a longer name starting
+--- with it as a whole word ("Eoka Pistol" for "Eoka").
+function ns.MayBeMe(name)
+    if type(name) ~= "string" or name == "" then return false end
+    local unit = type(UnitName) == "function" and UnitName("player")
+    if type(unit) ~= "string" or unit == "" then return true end
+    local b, u = base(name):lower(), base(unit):lower()
+    return b == u or b:sub(1, #u + 1) == u .. " "
+end
+
 function ns.IsMe(name)
     if type(name) ~= "string" or name == "" then return false end
-    ns.Me()
-    return ns.myNames[base(name):lower()] ~= nil
+    local me = ns.Me()
+    local key = base(name):lower()
+    if ns.myNames[key] == nil then return false end
+    -- "Eoka" is only our UnitName: once the server has told us we're "Eoka Pistol", a guildie
+    -- whose whole name is "Eoka" is them, not us
+    if ns.serverName and me and key ~= me:lower() and ns.Guild and ns.Guild.byLower and ns.Guild.byLower[key] then
+        return false
+    end
+    return true
 end
 
 ---------------------------------------------------------------------------

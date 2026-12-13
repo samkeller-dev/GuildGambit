@@ -53,7 +53,7 @@ function Board.ApplySeason(t, password)
     if current and current.t >= t then return false end
     -- (the season starts when it was reset, even if we only hear of it later: games we've
     -- played since still count, exactly as they do for everyone who heard at once)
-    ns.db.seasons[GuildKey()] = { t = t, k = password, localStart = math.min(time(), t) }
+    ns.db.seasons[GuildKey()] = { t = t, k = password, localStart = math.min(ns.Ledger.Now(), t) }
     ns.db.board = ns.db.board or {}
     ns.db.board[GuildKey()] = {}
     Board.ClearForSeason(t)
@@ -66,11 +66,25 @@ end
 --- still has them. The season is saved per account but ledgers are per character, so each
 --- character does this for itself (Board.CatchUp, at login).
 function Board.ClearForSeason(t)
+    local tags = {} -- opponent -> { sq = true }: squarings that included something from before the reset
     for _, e in ipairs(ns.charDB.ledger) do
-        if not e.settled and (e.time or 0) <= t then
-            e.settled = true
-            e.clearedByReset = t
+        if (e.time or 0) <= t then
+            if e.sq then tags[e.opponent] = tags[e.opponent] or {} tags[e.opponent][e.sq] = true end
+            if not e.settled then
+                e.settled = true
+                e.clearedByReset = t
+            end
         end
+    end
+    -- e.g. a payment made after the reset (heard of late) that evened out a debt from before it:
+    -- the reset cleared that debt, so the payment counts on its own - as on the other side
+    for opponent, set in pairs(tags) do
+        for _, e in ipairs(ns.charDB.ledger) do
+            if e.opponent == opponent and e.sq and set[e.sq] and (e.time or 0) > t then
+                e.settled, e.sq = false, nil
+            end
+        end
+        ns.Ledger.SettleIfSquare(opponent)
     end
     local at = math.min(ns.Ledger.Now(), t)
     ns.charDB.clearedAll = math.max(ns.charDB.clearedAll or 0, at)
@@ -89,7 +103,7 @@ end
 
 --- Starts a new season for the guild. Returns false for a wrong password.
 function Board.Reset(password)
-    local t = time()
+    local t = ns.Ledger.Now() -- (server time: everyone's ledger stamps use it)
     local current = Board.Season()
     if current and current.t >= t then t = current.t + 1 end
     if not Board.ApplySeason(t, password) then return false end
@@ -176,6 +190,26 @@ function Board.CleanSelf()
     for name in pairs(t) do
         if name ~= me and ns.IsMe(name) then t[name] = nil end
     end
+    Board.Fold(t)
+end
+
+--- Rows filed under another spelling of a guildie's name (the first word only, e.g. "Eoka" for
+--- "Eoka Pistol") move to the real name; if both are there, the newer row (owner's stamp) stays.
+function Board.Fold(t)
+    local moves = {}
+    for name in pairs(t) do
+        local whole = ns.Full(name)
+        if whole and whole ~= name then moves[#moves + 1] = { from = name, to = whole } end
+    end
+    for _, m in ipairs(moves) do
+        local r, cur = t[m.from], t[m.to]
+        t[m.from] = nil
+        if type(r) == "table" and not ns.IsMe(m.to)
+            and (type(cur) ~= "table" or (tonumber(r.at) or 0) > (tonumber(cur.at) or 0)) then
+            t[m.to] = r
+        end
+    end
+    return #moves
 end
 
 local function Row(s, at)
@@ -226,7 +260,10 @@ function Board.Send(target)
     local s = Board.MyStats()
     local at = MyAt(s)
     Store(ns.Me(), s, at)
-    ns.charDB.myName = ns.Me() -- (the name others know us by: a rename is told under it)
+    -- (the name others know us by: a rename is told under it). Not overwritten with our bare
+    -- UnitName ("Eoka") in a session where the server hasn't told us the whole name yet.
+    local saved = ns.charDB.myName
+    if ns.serverName or type(saved) ~= "string" or not ns.MayBeMe(saved) then ns.charDB.myName = ns.Me() end
     local f = Fields(s)
     f.v = at
     local season = Board.Season()
@@ -392,6 +429,7 @@ end
 -- What `sender` holds (d: name -> at), once their whole list is in: broadcast what we have
 -- newer, ask them for what they have newer.
 local function Answer(sender, d)
+    Board.CleanSelf()
     local t, me = Board.Table(), ns.Me() or ""
     local offers, wants = {}, {}
     for name, r in pairs(t) do
@@ -426,7 +464,10 @@ Comm.On("BSUM", function(f, sender, channel)
     if Board.SeasonMismatch(f.s, sender) or tonumber(f.s) ~= SeasonT() then return end
     local job = Board.lists[sender] or { d = {}, gen = 0 }
     Board.lists[sender] = job
-    for name, at in (f.b or ""):gmatch("([^:;]+):(%d+)") do job.d[name] = tonumber(at) end
+    for name, at in (f.b or ""):gmatch("([^:;]+):(%d+)") do
+        name = ns.Full(name) or name -- (an older addon may still hold a row under a short spelling)
+        job.d[name] = math.max(job.d[name] or 0, tonumber(at))
+    end
     job.gen = job.gen + 1
     local gen = job.gen
     local wait = Board.ANSWER_MIN + Hash((ns.Me() or "") .. sender) % Board.ANSWER_SPREAD
@@ -441,7 +482,9 @@ end)
 Comm.On("BWANT", function(f)
     if tonumber(f.s) ~= SeasonT() then return end
     local t = Board.Table()
+    Board.CleanSelf()
     for name in (f.b or ""):gmatch("[^;]+") do
+        name = ns.Full(name) or name
         if t[name] and not ns.IsMe(name) then Air(name) end
     end
 end)
@@ -485,6 +528,16 @@ function Board.NewRelay(cfg)
         return ok and type(t) == "table" and t or {}
     end
 
+    -- my own rows under an older spelling go; a guildie's under a short spelling move
+    local function Tidy()
+        local t, me = Rows(), ns.Me()
+        for name in pairs(t) do
+            if name ~= me and ns.IsMe(name) then t[name] = nil end
+        end
+        Board.Fold(t)
+    end
+    relay.Tidy = Tidy
+
     local function Worth(name, r)
         if type(r) ~= "table" or ns.IsMe(name) or name:find("[:;]") or Board.Gone(name) then return false end
         local ok, yes = pcall(cfg.shown, name, r)
@@ -493,6 +546,7 @@ function Board.NewRelay(cfg)
 
     function relay.SendDigest()
         if not (ns.db and ns.charDB) then return end
+        Tidy()
         local items = {}
         for name, r in pairs(Rows()) do
             if Worth(name, r) then items[#items + 1] = name .. ":" .. (tonumber(r.at) or 0) end
@@ -550,6 +604,7 @@ function Board.NewRelay(cfg)
     end
 
     local function Answer(sender, d)
+        Tidy()
         local t, me = Rows(), ns.Me() or ""
         local offers, wants = {}, {}
         for name, r in pairs(t) do
@@ -581,7 +636,10 @@ function Board.NewRelay(cfg)
         if channel ~= "GUILD" then return end
         local job = relay.lists[sender] or { d = {}, gen = 0 }
         relay.lists[sender] = job
-        for name, at in (f.b or ""):gmatch("([^:;]+):(%d+)") do job.d[name] = tonumber(at) end
+        for name, at in (f.b or ""):gmatch("([^:;]+):(%d+)") do
+            name = ns.Full(name) or name
+            job.d[name] = math.max(job.d[name] or 0, tonumber(at))
+        end
         job.gen = job.gen + 1
         local gen = job.gen
         local wait = Board.ANSWER_MIN + Hash((ns.Me() or "") .. sender) % Board.ANSWER_SPREAD
@@ -593,8 +651,10 @@ function Board.NewRelay(cfg)
     end)
 
     Comm.On(cfg.want, function(f)
+        Tidy()
         local t = Rows()
         for name in (f.b or ""):gmatch("[^;]+") do
+            name = ns.Full(name) or name
             if t[name] and Worth(name, t[name]) then Air(name) end
         end
     end)

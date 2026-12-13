@@ -19,13 +19,14 @@ local HELP = {
     "/gg ledger - who owes whom | /gg board - leaderboard | /gg wealth [player] - guild wealth chart",
     "/gg paid <player> <amount> | received <player> <amount> - record a payment (they confirm it)",
     "/gg settle <player> - clear everything with a player (they confirm it)",
+    "/gg fix <player> mine|theirs - your ledgers don't match: agree on one figure (they confirm it)",
     "/gg art - check the dragon frames | art <kind> cx cy d - adjust",
     "/gg undo - remove your last game (e.g. a mistyped bet)",
     "/gg whispers on|off - whisper your rolls to opponents outside your group",
     "/gg dnd - do not disturb: turn down every incoming challenge (again to turn it off)",
     "/gg gmute - stop posting your wins in guild chat (again to turn it back on)",
     "/gg remind - who owes whom, now | /gg remind on|off - the reminder at login",
-    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n> at a mailbox | the creator: /gg lottery announce|date|draw|close | the pot: /gg lottery confirm|unconfirm <name> | the creator: /gg lottery remove|restore <name>, add <n> <name> (tickets sold by hand)",
+    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n>|max at a mailbox | the creator: /gg lottery announce|date|draw|close | the pot: /gg lottery confirm|unconfirm <name> | the creator: /gg lottery remove|restore <name>, add <n> <name> (tickets sold by hand)",
     "Right-click a guildie (chat name, portrait, guild list) > Challenge - uses the wager on the Play tab",
     "After a game: Rematch or Double or nothing",
     "/gg sound on|off - sound effects | /gg options - the settings page (Options > AddOns)",
@@ -155,6 +156,15 @@ local function payment(direction)
         ns.Ledger.Request(direction, name, copper)
     end
 end
+--- /gg fix <player> mine|theirs: agree with a guildie on one figure when your ledgers don't match.
+commands.fix = function(...)
+    local args = { ... }
+    local which = args[#args] and args[#args]:lower()
+    if which == "mine" or which == "theirs" then table.remove(args) else which = nil end
+    if #args == 0 then ns.Print("Usage: /gg fix <player> mine|theirs") return end
+    ns.Ledger.AskFix(table.concat(args, " "), which)
+end
+
 commands.paid = payment("paid")
 commands.received = payment("received")
 
@@ -231,7 +241,8 @@ commands.options = function() ns.Options.Open() end
 commands.lottery = function(action, n, ...)
     action = (action or ""):lower()
     local who = table.concat({ n or "", ... }, " "):gsub("^%s+", ""):gsub("%s+$", "")
-    if action == "buy" then ns.Lottery.Buy(tonumber(n) or 1)
+    if action == "buy" then
+        if (n or ""):lower() == "max" then ns.Lottery.BuyMax() else ns.Lottery.Buy(tonumber(n) or 1) end
     elseif action == "draw" then ns.Lottery.Draw()
     elseif action == "paid" then ns.Lottery.MarkPaid("winner")
     elseif action == "check" then ns.Lottery.Check()

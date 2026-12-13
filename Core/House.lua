@@ -79,10 +79,26 @@ function House.IsDnd(name)
     return p and p.dnd or false
 end
 
+--- Our own HELLO coming back is how we learn the whole of our name ("Eoka Pistol" when the game
+--- only says "Eoka"). Messages right after a loading screen are often lost: until it comes back,
+--- send a quiet one again (a reply-style hello: nobody answers it).
+House.ECHO_RETRY = { 20, 60, 180 }
+local function EchoCheck(i)
+    if ns.serverName or not House.ECHO_RETRY[i] then return end
+    Comm.Send("HELLO", { v = ns.version, p = House.PROTOCOL, n = ns.nonce, r = 1, d = ns.db.dnd and 1 or nil }, nil)
+    local wait = House.ECHO_RETRY[i + 1] and House.ECHO_RETRY[i + 1] - House.ECHO_RETRY[i]
+    if wait then C_Timer.After(wait, function() EchoCheck(i + 1) end) end
+end
+
 function House.SayHello()
     Hello(nil, false)
+    if not House.echoChecking then
+        House.echoChecking = true
+        C_Timer.After(House.ECHO_RETRY[1], function() EchoCheck(1) end)
+    end
     if ns.Board then
         ns.Board.CatchUp() -- (a season reset another of our characters heard first)
+        if ns.MailPay then ns.MailPay.Resume() end -- (a debt mail that was out when we reloaded)
         -- (a rename another of our characters heard first: this one's ledger follows it too)
         local moved = ns.Board.CatchUpRenames and ns.Board.CatchUpRenames() or 0
         if moved > 0 then ns.Log("Moved %d ledger entr%s to renamed guildies' new names.", moved, moved == 1 and "y" or "ies") end
@@ -591,8 +607,8 @@ function Live.State(game)
     local f = { id = game.id, k = KIND_CODE[game.kind], f = game.finished and 1 or 0 }
     local function side(name) -- "a" / "b" instead of repeating names
         if not name then return "" end
-        if ns.SameName(name, game.a) then return "a" end
-        if ns.SameName(name, game.b) then return "b" end
+        if ns.SameName(name, game.a) or (ns.IsMe(name) and ns.IsMe(game.a)) then return "a" end
+        if ns.SameName(name, game.b) or (ns.IsMe(name) and ns.IsMe(game.b)) then return "b" end
         return ""
     end
     if game.kind == "groupdr" then
