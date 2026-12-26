@@ -320,6 +320,19 @@ local function TakeDate(L, drawAt, rev)
     return old ~= drawAt
 end
 
+--- A higher ticket limit than ours: take it. The creator can only ever raise it, so the highest
+--- one heard is the newest - whoever passes it on, in any order. Returns true if it changed.
+local function TakeMax(L, max)
+    max = tonumber(max)
+    if not max or max ~= math.floor(max) or max > Lottery.MAX_TICKETS or max <= L.max then return false end
+    L.max = max
+    if L.state == "open" and L.announced and not ns.IsMe(L.by) then
+        ns.Log("|cffffd100The guild lottery's ticket limit is now %d per player|r (raised by %s).%s", max, ns.Short(L.by),
+            Lottery.SalesOpen(L) and " You can buy more at a mailbox." or "")
+    end
+    return true
+end
+
 local function Batches(list, fn)
     local parts, cur = {}, ""
     for _, item in ipairs(list) do
@@ -456,6 +469,7 @@ local function Adopt(f)
     if L and L.id == f.id then
         if f.a == "1" then L.announced = true end
         TakeDate(L, f.d, f.dr) -- (passed on by someone who heard about a date change we missed)
+        TakeMax(L, f.m) -- (from the creator, or passed on the same way)
         return L
     end
     if L then
@@ -615,7 +629,8 @@ Comm.On("LOT_T", function(f, sender)
     if not L or L.id ~= f.id then return end
     Fresh(L)
     if f.n and not ns.SameName(f.n, sender) then return end
-    Merge(L.tickets, sender, math.min(tonumber(f.k) or 0, L.max))
+    -- (not cut to our limit: we may not have heard yet that it was raised. TicketsOf applies it.)
+    Merge(L.tickets, sender, math.min(tonumber(f.k) or 0, Lottery.MAX_TICKETS))
     if L.state == "drawn" then CheckMissed(L) end
     Changed()
 end)
@@ -625,7 +640,7 @@ Comm.On("LOT_TS", function(f, sender)
     local L = Lottery.Current()
     if not L or L.id ~= f.id then return end
     Fresh(L)
-    for name, n in (f.b or ""):gmatch("([^:;]+):(%d+)") do Merge(L.tickets, name, math.min(tonumber(n), L.max)) end
+    for name, n in (f.b or ""):gmatch("([^:;]+):(%d+)") do Merge(L.tickets, name, math.min(tonumber(n), Lottery.MAX_TICKETS)) end
     if L.state == "drawn" then CheckMissed(L) end
     Changed()
 end)
@@ -734,8 +749,8 @@ Comm.On("LOT_ED", function(f, sender)
             -- name:removed:added[:hand gold held for a removed player, in tickets] (older: 3 fields)
             local name, rm, add, hg = item:match("^([^:]+):(%d+):(%d+):?(%d*)$")
             name = name and ns.Full(name)
-            add = math.min(tonumber(add) or 0, L.max)
-            hg = math.min(tonumber(hg) or 0, L.max)
+            add = math.min(tonumber(add) or 0, Lottery.MAX_TICKETS) -- (like claims: TicketsOf applies the limit)
+            hg = math.min(tonumber(hg) or 0, Lottery.MAX_TICKETS)
             if name and (rm == "1" or add > 0 or hg > 0) then
                 edits[name] = { rm = rm == "1" or nil, add = add > 0 and add or nil, hg = hg > 0 and hg or nil }
             end
@@ -904,6 +919,25 @@ function Lottery.ChangeDate(drawAt)
         date("!%H:%M", Lottery.SalesClose(L) + Lottery.BRISBANE),
         L.announced and " Click Announce again if you want to post the new date in guild chat." or "")
     if L.announcedAt then L.announcedAt = nil end -- (so the new date can be announced straight away)
+    Changed()
+    return true
+end
+
+--- The creator: raise the most tickets a player can have. Never lowered: tickets already bought
+--- must stay valid, and "the highest wins" is what keeps every addon on the same limit.
+function Lottery.RaiseMax(max)
+    local L = Lottery.Current()
+    max = math.floor(tonumber(max) or 0)
+    if not L or L.state ~= "open" then ns.Print("There's no running lottery to change.") return false end
+    if not ns.IsMe(L.by) then ns.Print("Only %s, who opened this lottery, can change its ticket limit.", ns.Short(L.by)) return false end
+    if Lottery.drawing or Lottery.Countdown(L) then ns.Print("The draw is happening right now.") return false end
+    if max > Lottery.MAX_TICKETS then ns.Print("Tickets per player must be 1-%d.", Lottery.MAX_TICKETS) return false end
+    if max == L.max then ns.Print("That's already the ticket limit.") return false end
+    if max < L.max then ns.Print("The ticket limit can only be raised (it's %d per player now).", L.max) return false end
+    L.max = max
+    Comm.Send("LOT_NEW", NewFields(L), nil)
+    ns.Log("Lottery ticket limit raised to %d per player (%s at most each). Players on a GuildGambit older than 2.11.0 keep the old limit until they update.",
+        max, ns.Money(max * L.price))
     Changed()
     return true
 end
@@ -1301,6 +1335,8 @@ Comm.On("LOT_SYNC", function(f, sender)
         StartCountdown(L, w, sender)
     end
     C_Timer.After(math.random() * 2, function()
+        -- (the details first: an officer drawing for the creator may have missed a raised limit)
+        if L.state == "open" then Comm.Send("LOT_NEW", NewFields(L), sender) end
         SendClaims(L, sender)
         SendReceipts(L, sender) -- (the pot character's own, or anyone's copy, forwarded)
         SendEdits(L, sender)
@@ -1714,7 +1750,7 @@ local function Recount(L, rebuild)
             local pool = (L.collected[n] or 0) + (L.inbox[n] or 0)
             for _, b in ipairs(buyers) do
                 names[b] = true
-                local need = (L.tickets[b] or 0) * L.price - (L.collected[b] or 0) - (L.inbox[b] or 0) - (shared[b] or 0)
+                local need = math.min(L.max, L.tickets[b] or 0) * L.price - (L.collected[b] or 0) - (L.inbox[b] or 0) - (shared[b] or 0)
                 local give = math.max(0, math.min(need, pool))
                 shared[b], pool = (shared[b] or 0) + give, pool - give
             end

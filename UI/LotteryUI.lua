@@ -415,7 +415,7 @@ function LUI.Build(p)
         ns.UI.ShowInvite("Close this lottery? It's removed for everyone.", function() ns.Lottery.Close() end, function() end)
     end)
     view.close:SetPoint("LEFT", view.announce, "RIGHT", 8, 0)
-    view.changeDate = Button(view, "Change draw date", 150, function() LUI.ShowDateForm() end)
+    view.changeDate = Button(view, "Change date or limit", 150, function() LUI.ShowDateForm() end)
     view.changeDate:SetPoint("TOPLEFT", RIGHT, -262)
     view.addHand = Button(view, "Add tickets by hand", 150, function() LUI.ShowEdit(nil) end)
     view.addHand:SetPoint("TOPLEFT", RIGHT, -288)
@@ -701,7 +701,7 @@ end
 local function BuildForm()
     local f = CreateFrame("Frame", "GuildGambitLotteryForm", UIParent, "BackdropTemplate")
     form = f
-    f.pot, f.potOffset, f.day = false, 0, 7
+    f.pot, f.potOffset, f.day, f.dateOnly = false, 0, 7, false
     f:SetSize(360, 320)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
@@ -720,7 +720,7 @@ local function BuildForm()
     title:SetPoint("TOP", 0, -18)
 
     local y = -50
-    f.setupRows = {} -- the rows hidden when only the date is being changed
+    f.setupRows = {} -- the rows hidden when a running lottery is being changed
     local function Row(text, setup)
         local l = Label(f, text, "GameFontNormal")
         l:SetPoint("TOPLEFT", 22, y)
@@ -743,10 +743,10 @@ local function BuildForm()
     local s = Label(f, "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12|t")
     s:SetPoint("LEFT", f.silver, "RIGHT", 2, 0)
 
-    local maxL = Row("Most tickets per player:", true)
+    local maxL = Row("Most tickets per player:")
     f.max = Input(f, 36, "5", 3)
     f.max:SetPoint("LEFT", maxL, "RIGHT", 10, 0)
-    for _, w in ipairs({ f.potPick, f.gold, g, f.silver, s, f.max }) do f.setupRows[#f.setupRows + 1] = w end
+    for _, w in ipairs({ f.potPick, f.gold, g, f.silver, s }) do f.setupRows[#f.setupRows + 1] = w end
 
     local dayL = Row("Draw day:")
     f.prevDay = Button(f, "<", 24, function() f.day = math.max(0, f.day - 1) RefreshForm() end)
@@ -778,7 +778,15 @@ local function BuildForm()
         local hour, minute = Num(f.hour), Num(f.minute)
         if hour > 23 or minute > 59 then ns.Print("Enter a time like 20:00.") return end
         if f.dateOnly then
-            if ns.Lottery.ChangeDate(FormTime()) then f:Hide() ns.UI.ShowLottery() end
+            -- (only what was changed: the form shows the draw time to the minute)
+            local cur = ns.Lottery.Current()
+            local newMax = cur and Num(f.max) ~= cur.max
+            local newDate = cur and FormTime() ~= cur.drawAt - cur.drawAt % 60
+            if cur and not newMax and not newDate then ns.Print("Nothing was changed.") return end
+            if newMax and not ns.Lottery.RaiseMax(Num(f.max)) then return end
+            if (newDate or not cur) and not ns.Lottery.ChangeDate(FormTime()) then return end
+            f:Hide()
+            ns.UI.ShowLottery()
             return
         end
         local L = ns.Lottery.Open({
@@ -797,9 +805,9 @@ end
 local function FormMode(dateOnly)
     form.dateOnly = dateOnly
     for _, w in ipairs(form.setupRows) do w:SetShown(not dateOnly) end
-    form.title:SetText(dateOnly and "Change the draw date" or "New guild lottery")
-    form.create:SetText(dateOnly and "Save date" or "Open lottery")
-    form.note:SetText(dateOnly and "|cff888888Everyone's addon is told the new date. Tickets already bought still count.|r"
+    form.title:SetText(dateOnly and "Change the lottery" or "New guild lottery")
+    form.create:SetText(dateOnly and "Save" or "Open lottery")
+    form.note:SetText(dateOnly and "|cff888888Everyone's addon is told. Tickets already bought still count; the ticket limit can only go up.|r"
         or "|cff888888Only one lottery at a time. It stays quiet until you click Announce.|r")
 end
 
@@ -822,23 +830,25 @@ function LUI.ShowForm()
     local L = ns.Lottery.Current()
     if L and L.state == "open" then ns.Print("A lottery is already running - only one at a time.") return end
     if not form then BuildForm() end
+    if form.dateOnly then form.max:SetText("5") end -- (not the limit of the lottery last changed)
     FormMode(false)
     if not form.pot and L then LUI.SetPot(L.pot) end -- default: last time's pot holder
     RefreshForm()
     form:Show()
 end
 
---- The creator: the same form, just the draw day and time.
+--- The creator: the same form, just the ticket limit and the draw day and time.
 function LUI.ShowDateForm()
     local Lot = ns.Lottery
     local L = Lot.Current()
     if not L or L.state ~= "open" then ns.Print("There's no running lottery to change.") return end
-    if not ns.IsMe(L.by) then ns.Print("Only %s, who opened this lottery, can change its date.", ns.Short(L.by)) return end
+    if not ns.IsMe(L.by) then ns.Print("Only %s, who opened this lottery, can change it.", ns.Short(L.by)) return end
     if not form then BuildForm() end
     FormMode(true)
     -- start from the current draw time
     local bne = date("!*t", L.drawAt + Lot.BRISBANE)
     form.day = math.max(0, math.floor((L.drawAt + Lot.BRISBANE) / 86400) - math.floor((Lot.Now() + Lot.BRISBANE) / 86400))
+    form.max:SetText(tostring(L.max))
     form.hour:SetText(("%02d"):format(bne.hour))
     form.minute:SetText(("%02d"):format(bne.min))
     RefreshForm()

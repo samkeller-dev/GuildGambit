@@ -5,6 +5,10 @@ Newest first. Versioning rules: see VERSIONING.md. Add new changes under "Unrele
 
 ## Unreleased
 
+## 2.11.0 - 2026-12-26
+
+- **Lottery: the creator can raise the ticket limit.** **Change date or limit** on the lottery page (it was "Change draw date") now also takes the most tickets per player, for a limit set too low by mistake; or `/gg lottery limit <n>`. It works until the draw starts, and tickets already bought still count. The limit can only go up (to 100). Everyone's addon is told, or catches up at login. Players on an older version keep the old limit until they update, so they can't buy past it and may see fewer tickets than there are; the draw uses the creator's count.
+
 ## 2.10.0 - 2026-12-13
 
 An audit of the whole addon after reports of duplicate leaderboard rows and lost group deathrolls. Every fix below comes with a test that failed before it.

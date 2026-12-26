@@ -6,7 +6,7 @@ ns.version = (GetMeta and GetMeta(ADDON_NAME, "Version")) or "dev"
 
 -- One short line about this version, sent with our hello so guildies on an older version see
 -- why to update. Rewrite it for every release (see VERSIONING.md); keep it under ~100 characters.
-ns.WHATS_NEW = "Fixes duplicate leaderboard rows and lost group deathrolls; ledgers that don't match are found (/gg fix). Full changelog on CurseForge."
+ns.WHATS_NEW = "New: a lottery's creator can raise its ticket limit - update to buy up to the new limit. Full changelog on CurseForge."
 -- true to add a separate "see the full changelog on CurseForge" line (not needed when WHATS_NEW says so)
 ns.WHATS_NEW_BIG = false
 

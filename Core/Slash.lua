@@ -26,7 +26,7 @@ local HELP = {
     "/gg dnd - do not disturb: turn down every incoming challenge (again to turn it off)",
     "/gg gmute - stop posting your wins in guild chat (again to turn it back on)",
     "/gg remind - who owes whom, now | /gg remind on|off - the reminder at login",
-    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n>|max at a mailbox | the creator: /gg lottery announce|date|draw|close | the pot: /gg lottery confirm|unconfirm <name> | the creator: /gg lottery remove|restore <name>, add <n> <name> (tickets sold by hand)",
+    "/gg lottery - the guild lottery (Live tab) | /gg lottery buy <n>|max at a mailbox | the creator: /gg lottery announce|date|draw|close, limit <n> (raise the ticket limit) | the pot: /gg lottery confirm|unconfirm <name> | the creator: /gg lottery remove|restore <name>, add <n> <name> (tickets sold by hand)",
     "Right-click a guildie (chat name, portrait, guild list) > Challenge - uses the wager on the Play tab",
     "After a game: Rematch or Double or nothing",
     "/gg sound on|off - sound effects | /gg options - the settings page (Options > AddOns)",
@@ -249,6 +249,9 @@ commands.lottery = function(action, n, ...)
     elseif action == "announce" then ns.Lottery.Announce()
     elseif action == "close" then ns.Lottery.Close()
     elseif action == "date" then ns.LotteryUI.ShowDateForm()
+    elseif action == "limit" then
+        -- "/gg lottery limit 20": the creator raises the most tickets per player
+        if tonumber(n) then ns.Lottery.RaiseMax(n) else ns.LotteryUI.ShowDateForm() end
     elseif action == "confirm" then ns.Lottery.Confirm(who ~= "" and who or nil)
     elseif action == "unconfirm" then ns.Lottery.Confirm(who ~= "" and who or nil, true)
     elseif action == "remove" then ns.Lottery.Remove(who ~= "" and who or nil)
